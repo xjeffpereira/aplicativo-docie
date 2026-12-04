@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { api } from '../../api/client.js';
 import { formatBRL } from '../../utils/format.js';
 
@@ -8,16 +8,53 @@ const EMPTY_MENU_FORM = {
   description: '',
   salePrice: '',
   targetMarginPct: 60,
+  imageUrl: '',
   available: true,
   featured: false,
   ingredients: [],
 };
+
+function readAndCompressImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'));
+    reader.onload = () => {
+      const rawDataUrl = reader.result;
+      if (file.type === 'image/gif') {
+        resolve(rawDataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => resolve(rawDataUrl);
+      img.onload = () => {
+        const maxSize = 900;
+        let { width, height } = img;
+        if (width > maxSize || height > maxSize) {
+          const ratio = Math.min(maxSize / width, maxSize / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        const outputMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        resolve(canvas.toDataURL(outputMime, 0.85));
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
   const [form, setForm] = useState(EMPTY_MENU_FORM);
   const [editingId, setEditingId] = useState(null);
   const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const fileInputRef = useRef(null);
 
   function startEdit(item) {
     setEditingId(item.id);
@@ -28,6 +65,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
       description: item.description || '',
       salePrice: item.sale_price,
       targetMarginPct: item.target_margin_pct,
+      imageUrl: item.image_url || '',
       available: item.available,
       featured: item.featured,
       ingredients: (item.ingredients || []).map((ing) => ({
@@ -35,6 +73,27 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
         quantityRequired: ing.quantity_required,
       })),
     });
+  }
+
+  async function handleImageFileChange(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Selecione um arquivo de imagem válido (JPG, PNG, WebP ou GIF).', 'error');
+      return;
+    }
+    try {
+      setUploadingImage(true);
+      const dataUrl = await readAndCompressImage(file);
+      const res = await api.uploadMenuImage(dataUrl);
+      setForm((prev) => ({ ...prev, imageUrl: res.url }));
+      showToast('Imagem importada com sucesso!', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setUploadingImage(false);
+    }
   }
 
   function resetForm() {
@@ -191,6 +250,79 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
           />
         </div>
 
+        {/* Importação de Imagem do Produto */}
+        <div
+          style={{
+            marginTop: 14,
+            padding: 14,
+            border: '1px dashed var(--border)',
+            borderRadius: 12,
+            background: '#fafafa',
+          }}
+        >
+          <div className="flex-gap" style={{ alignItems: 'center', gap: 14 }}>
+            <div
+              style={{
+                width: 76,
+                height: 76,
+                borderRadius: 12,
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+                display: 'grid',
+                placeItems: 'center',
+                overflow: 'hidden',
+                flexShrink: 0,
+                fontSize: '1.8rem',
+              }}
+            >
+              {form.imageUrl ? (
+                <img
+                  src={form.imageUrl}
+                  alt="Prévia do produto"
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              ) : (
+                <span>📷</span>
+              )}
+            </div>
+
+            <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="flex-gap">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={handleImageFileChange}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={uploadingImage}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {uploadingImage ? 'Importando...' : '📷 Importar Imagem'}
+                </button>
+                {form.imageUrl && (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => setForm({ ...form, imageUrl: '' })}
+                  >
+                    Remover Imagem
+                  </button>
+                )}
+              </div>
+              <input
+                className="input"
+                value={form.imageUrl}
+                onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+                placeholder="Ou cole a URL de uma imagem (https://...)"
+              />
+            </div>
+          </div>
+        </div>
+
         <div className="flex-gap" style={{ marginTop: 12 }}>
           <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.9rem' }}>
             <input
@@ -308,12 +440,40 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
               {menuItems.map((item) => (
                 <tr key={item.id}>
                   <td>
-                    <strong>{item.name}</strong>
-                    <div className="muted">{item.category}</div>
-                    <div style={{ marginTop: 4 }}>
-                      <span className={`badge ${item.available ? 'badge-green' : 'badge-red'}`}>
-                        {item.available ? 'Disponível' : 'Pausado'}
-                      </span>
+                    <div className="flex-gap" style={{ alignItems: 'center', flexWrap: 'nowrap' }}>
+                      <div
+                        style={{
+                          width: 48,
+                          height: 48,
+                          borderRadius: 10,
+                          background: 'var(--surface-alt)',
+                          border: '1px solid var(--border)',
+                          display: 'grid',
+                          placeItems: 'center',
+                          overflow: 'hidden',
+                          flexShrink: 0,
+                          fontSize: '1.2rem',
+                        }}
+                      >
+                        {item.image_url ? (
+                          <img
+                            src={item.image_url}
+                            alt={item.name}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          />
+                        ) : (
+                          <span>🍰</span>
+                        )}
+                      </div>
+                      <div>
+                        <strong>{item.name}</strong>
+                        <div className="muted">{item.category}</div>
+                        <div style={{ marginTop: 4 }}>
+                          <span className={`badge ${item.available ? 'badge-green' : 'badge-red'}`}>
+                            {item.available ? 'Disponível' : 'Pausado'}
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   </td>
                   <td>

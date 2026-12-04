@@ -1,3 +1,7 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Router } from 'express';
 import { withTransaction } from '../db/pool.js';
 import { requireAdmin } from '../middleware/authMiddleware.js';
@@ -17,8 +21,50 @@ import {
 export function createAdminRouter(db, options = {}) {
   const router = Router();
   const fetcher = options.fetcher || globalThis.fetch;
+  const uploadsDir =
+    options.uploadsDir || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'uploads');
 
   router.use(requireAdmin);
+
+  // Image upload for menu items (accepts base64 data URL, saves to /uploads, returns /api/uploads/<file>)
+  router.post('/uploads/image', async (req, res, next) => {
+    try {
+      const { dataUrl } = req.body || {};
+      if (!dataUrl || typeof dataUrl !== 'string') {
+        return res.status(400).json({ error: 'Arquivo de imagem inválido.' });
+      }
+
+      const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+      if (!match) {
+        return res
+          .status(400)
+          .json({ error: 'Formato não suportado. Use JPG, PNG, WebP ou GIF.' });
+      }
+
+      const mime = match[1];
+      const buffer = Buffer.from(match[2], 'base64');
+      if (buffer.length > 5 * 1024 * 1024) {
+        return res.status(413).json({ error: 'A imagem excede o limite de 5 MB.' });
+      }
+
+      const extMap = {
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+      };
+      const ext = extMap[mime] || 'jpg';
+      const filename = `menu-${crypto.randomBytes(8).toString('hex')}.${ext}`;
+
+      await fs.mkdir(uploadsDir, { recursive: true });
+      await fs.writeFile(path.join(uploadsDir, filename), buffer);
+
+      res.status(201).json({ url: `/api/uploads/${filename}` });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Dashboard metrics
   router.get('/dashboard', async (_req, res, next) => {

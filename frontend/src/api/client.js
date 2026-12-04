@@ -94,6 +94,8 @@ export const api = {
     request(`/admin/stock/${id}/apply-network-price`, { method: 'POST', auth: true }),
 
   getAdminMenu: () => request('/admin/menu', { auth: true }),
+  uploadMenuImage: (dataUrl) =>
+    request('/admin/uploads/image', { method: 'POST', auth: true, body: { dataUrl } }),
   createMenuItem: (payload) => request('/admin/menu', { method: 'POST', auth: true, body: payload }),
   updateMenuItem: (id, payload) =>
     request(`/admin/menu/${id}`, { method: 'PUT', auth: true, body: payload }),

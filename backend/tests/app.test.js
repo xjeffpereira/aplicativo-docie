@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
@@ -413,5 +416,47 @@ test('HTTP API: quotes cart with neighborhood shipping + coupon, protects admin 
     assert.equal(checkBody.suggestions[0].suggested_sale_price, 17.5);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('HTTP API: uploads menu image and serves it via /api/uploads', async () => {
+  const db = createMockDb();
+  const tmpUploadsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'docie-uploads-'));
+  const app = createApp(db, { uploadsDir: tmpUploadsDir });
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}/api`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@docie.com.br', password: 'admin123' }),
+    });
+    const { token } = await loginRes.json();
+
+    // 1x1 transparent PNG
+    const tinyPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+    const uploadRes = await fetch(`${baseUrl}/admin/uploads/image`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ dataUrl: tinyPng }),
+    });
+    assert.equal(uploadRes.status, 201);
+    const { url } = await uploadRes.json();
+    assert.match(url, /^\/api\/uploads\/menu-[a-f0-9]+\.png$/);
+
+    const fileRes = await fetch(`http://127.0.0.1:${port}${url}`);
+    assert.equal(fileRes.status, 200);
+    assert.match(fileRes.headers.get('content-type') || '', /image\/png/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpUploadsDir, { recursive: true, force: true });
   }
 });
