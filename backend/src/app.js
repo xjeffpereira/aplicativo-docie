@@ -15,9 +15,15 @@ export function createApp(db, options = {}) {
   const uploadsDir = options.uploadsDir || DEFAULT_UPLOADS_DIR;
   fs.mkdirSync(uploadsDir, { recursive: true });
 
+  const rawCors = options.corsOrigin || env.corsOrigin || '*';
+  const corsOrigin =
+    typeof rawCors === 'string' && rawCors.includes(',')
+      ? rawCors.split(',').map((o) => o.trim()).filter(Boolean)
+      : rawCors;
+
   app.use(
     cors({
-      origin: options.corsOrigin || env.corsOrigin || '*',
+      origin: corsOrigin,
       credentials: true,
     })
   );

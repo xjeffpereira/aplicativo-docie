@@ -17,6 +17,10 @@ backend/uploads/
 *.log
 npm-debug.log*
 pnpm-debug.log*
+firebase-debug*.log
+
+# Firebase cache
+.firebase/
 
 # OS & Editor files
 .DS_Store

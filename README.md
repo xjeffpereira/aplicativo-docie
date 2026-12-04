@@ -60,3 +60,38 @@ pnpm dev:frontend
 pnpm test
 ```
 
+---
+
+## Deploy Gratuito com Firebase Hosting (Plano Spark)
+
+O **Firebase App Hosting** exige o plano pago Blaze. Para usar o **plano gratuito (Spark)**, este projeto está configurado com o **Firebase Hosting clássico** (`firebase.json` apontando para `frontend/dist`).
+
+### 1. Autenticar e selecionar seu projeto Firebase
+*(Se `npx` estiver disponível, você pode usar `npx -y firebase-tools@latest`; caso contrário, use `pnpm dlx firebase-tools@latest`.)*
+
+```bash
+pnpm dlx firebase-tools@latest login
+pnpm dlx firebase-tools@latest use SEU_FIREBASE_PROJECT_ID
+```
+
+### 2. Configurar a URL da API em produção
+Crie `frontend/.env.production` (baseado em `frontend/.env.example`) apontando para onde o backend Node.js + PostgreSQL estiver hospedado:
+
+```env
+VITE_API_URL=https://sua-api.exemplo.com/api
+```
+
+No backend (`.env` de produção), inclua os domínios do Firebase Hosting em `CORS_ORIGIN`:
+
+```env
+CORS_ORIGIN=http://localhost:5173,https://SEU_FIREBASE_PROJECT_ID.web.app,https://SEU_FIREBASE_PROJECT_ID.firebaseapp.com
+```
+
+### 3. Testar localmente no Emulador e fazer Deploy
+```bash
+pnpm build
+pnpm dlx firebase-tools@latest emulators:start --only hosting
+pnpm dlx firebase-tools@latest deploy --only hosting
+```
+
+

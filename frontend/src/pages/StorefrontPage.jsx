@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../api/client.js';
+import { api, resolveAssetUrl } from '../api/client.js';
 import { PixPaymentCard } from '../components/PixPaymentCard.jsx';
 import { formatBRL } from '../utils/format.js';
 
@@ -461,7 +461,7 @@ export function StorefrontPage({
                       <div className="highlight-thumb" style={{ background: visual.bg }}>
                         {item.image_url ? (
                           <img
-                            src={item.image_url}
+                            src={resolveAssetUrl(item.image_url)}
                             alt={item.name}
                             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                           />
@@ -547,7 +547,7 @@ export function StorefrontPage({
 
                         <div className="product-media" style={{ background: visual.bg }}>
                           {item.image_url ? (
-                            <img src={item.image_url} alt={item.name} />
+                            <img src={resolveAssetUrl(item.image_url)} alt={item.name} />
                           ) : (
                             <span>{visual.icon}</span>
                           )}
@@ -887,7 +887,7 @@ export function StorefrontPage({
             >
               {selectedProduct.image_url ? (
                 <img
-                  src={selectedProduct.image_url}
+                  src={resolveAssetUrl(selectedProduct.image_url)}
                   alt={selectedProduct.name}
                   style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                 />

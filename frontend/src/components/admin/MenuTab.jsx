@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { api } from '../../api/client.js';
+import { api, resolveAssetUrl } from '../../api/client.js';
 import { formatBRL } from '../../utils/format.js';
 
 const EMPTY_MENU_FORM = {
@@ -301,7 +301,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
             >
               {form.imageUrl ? (
                 <img
-                  src={form.imageUrl}
+                  src={resolveAssetUrl(form.imageUrl)}
                   alt="Prévia do produto"
                   style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                 />
@@ -482,7 +482,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                       >
                         {item.image_url ? (
                           <img
-                            src={item.image_url}
+                            src={resolveAssetUrl(item.image_url)}
                             alt={item.name}
                             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                           />

@@ -11,6 +11,9 @@
     "dev:backend": "pnpm --filter ./backend dev",
     "dev:frontend": "pnpm --filter ./frontend dev",
     "build": "pnpm --filter ./frontend build",
-    "test": "pnpm --filter ./backend test"
+    "test": "pnpm --filter ./backend test",
+    "firebase:login": "pnpm dlx firebase-tools@latest login",
+    "firebase:emulate": "pnpm dlx firebase-tools@latest emulators:start --only hosting",
+    "firebase:deploy": "pnpm build && pnpm dlx firebase-tools@latest deploy --only hosting"
   }
 }
