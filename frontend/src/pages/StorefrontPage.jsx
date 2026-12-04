@@ -2,13 +2,43 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.js';
 import { formatBRL } from '../utils/format.js';
 
-export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
+function getCategoryVisual(category = '') {
+  const key = category.toLowerCase();
+  if (key.includes('brigadeiro')) {
+    return { icon: '🍫', bg: 'linear-gradient(135deg, #fde68a 0%, #f59e0b 100%)' };
+  }
+  if (key.includes('bolo')) {
+    return { icon: '🍰', bg: 'linear-gradient(135deg, #fecdd3 0%, #fb7185 100%)' };
+  }
+  if (key.includes('brownie')) {
+    return { icon: '🟫', bg: 'linear-gradient(135deg, #d6b49c 0%, #7c4a32 100%)' };
+  }
+  if (key.includes('torta')) {
+    return { icon: '🥧', bg: 'linear-gradient(135deg, #bbf7d0 0%, #22c55e 100%)' };
+  }
+  if (key.includes('sobremesa') || key.includes('morango')) {
+    return { icon: '🍓', bg: 'linear-gradient(135deg, #fecaca 0%, #ef4444 100%)' };
+  }
+  return { icon: '🧁', bg: 'linear-gradient(135deg, #fce7f3 0%, #ec4899 100%)' };
+}
+
+export function StorefrontPage({
+  cart,
+  setCart,
+  search,
+  setSearch,
+  mobileCartOpen,
+  setMobileCartOpen,
+  onOrderCreated,
+  showToast,
+}) {
   const [menuItems, setMenuItems] = useState([]);
   const [areas, setAreas] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const [category, setCategory] = useState('Todos');
-  const [search, setSearch] = useState('');
+  const [selectedProduct, setSelectedProduct] = useState(null);
+  const [modalQty, setModalQty] = useState(1);
 
   const [selectedAreaId, setSelectedAreaId] = useState('');
   const [couponInput, setCouponInput] = useState('');
@@ -25,7 +55,7 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [createdOrder, setCreatedOrder] = useState(null);
-  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+
   const chipsRef = useRef(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
@@ -91,6 +121,10 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
     return ['Todos', ...unique];
   }, [menuItems]);
 
+  const featuredItems = useMemo(() => {
+    return menuItems.filter((i) => i.featured && i.available);
+  }, [menuItems]);
+
   const filteredMenu = useMemo(() => {
     return menuItems.filter((item) => {
       if (category !== 'Todos' && item.category !== category) return false;
@@ -98,18 +132,27 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
         const q = search.trim().toLowerCase();
         return (
           item.name.toLowerCase().includes(q) ||
-          (item.description || '').toLowerCase().includes(q)
+          (item.description || '').toLowerCase().includes(q) ||
+          (item.category || '').toLowerCase().includes(q)
         );
       }
       return true;
     });
   }, [menuItems, category, search]);
 
+  const groupedByCategory = useMemo(() => {
+    const map = new Map();
+    for (const item of filteredMenu) {
+      if (!map.has(item.category)) map.set(item.category, []);
+      map.get(item.category).push(item);
+    }
+    return [...map.entries()];
+  }, [filteredMenu]);
+
   const cartSubtotal = useMemo(() => {
     return cart.reduce((sum, item) => sum + Number(item.sale_price) * item.quantity, 0);
   }, [cart]);
 
-  // Recalculate server quote whenever cart, neighborhood, or applied coupon changes
   useEffect(() => {
     let cancelled = false;
     async function refreshQuote() {
@@ -143,16 +186,23 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
     };
   }, [cart, selectedAreaId, appliedCouponCode]);
 
-  function addToCart(product) {
+  function addToCart(product, qty = 1) {
     if (!product.available) return;
     setCreatedOrder(null);
     setCart((prev) => {
       const existing = prev.find((i) => i.id === product.id);
       if (existing) {
-        return prev.map((i) => (i.id === product.id ? { ...i, quantity: i.quantity + 1 } : i));
+        return prev.map((i) => (i.id === product.id ? { ...i, quantity: i.quantity + qty } : i));
       }
-      return [...prev, { ...product, quantity: 1 }];
+      return [...prev, { ...product, quantity: qty }];
     });
+    showToast(`${qty}× ${product.name} adicionado à sacola!`, 'success');
+  }
+
+  function openProductModal(product) {
+    if (!product.available) return;
+    setSelectedProduct(product);
+    setModalQty(1);
   }
 
   function updateQty(productId, delta) {
@@ -183,7 +233,7 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
   async function handleSubmitOrder(e) {
     e.preventDefault();
     if (cart.length === 0) {
-      showToast('Adicione pelo menos um item ao carrinho.', 'error');
+      showToast('Sua sacola está vazia.', 'error');
       return;
     }
     if (!selectedAreaId) {
@@ -229,45 +279,97 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
     ? quote.total
     : Math.max(0, cartSubtotal + displayFee - displayDiscount);
 
+  const freeMin = selectedArea?.free_shipping_min_order
+    ? Number(selectedArea.free_shipping_min_order)
+    : null;
+  const remainingForFreeShipping =
+    freeMin !== null ? Math.max(0, freeMin - displaySubtotal) : null;
+  const freeShippingPct =
+    freeMin && freeMin > 0 ? Math.min(100, Math.round((displaySubtotal / freeMin) * 100)) : 0;
+
   return (
     <div>
-      <section className="hero-banner">
-        <div>
-          <h1>Cardápio Artesanal & Pedido Online</h1>
-          <p>
-            Escolha seus doces favoritos, selecione seu bairro para calcular o frete na hora e aplique
-            cupons promocionais no carrinho.
-          </p>
+      {/* Store Header estilo iFood */}
+      <section className="store-hero">
+        <div className="store-cover">
+          {selectedArea && (
+            <span className="store-cover-badge">
+              🛵 {selectedArea.estimated_minutes}–{selectedArea.estimated_minutes + 10} min •{' '}
+              {Number(selectedArea.delivery_fee) === 0
+                ? 'Entrega Grátis'
+                : `Frete ${formatBRL(selectedArea.delivery_fee)}`}
+            </span>
+          )}
         </div>
-        {areas.length > 0 && (
-          <div className="badge badge-amber" style={{ fontSize: '0.88rem', padding: '8px 14px' }}>
-            Atendemos {areas.length} bairro(s) com entrega calculada automaticamente
+
+        <div className="store-header-body">
+          <div className="store-identity">
+            <div className="store-avatar">🍰</div>
+            <div>
+              <h1 style={{ fontSize: '1.38rem' }}>Dociê Confeitaria Artesanal</h1>
+              <div className="store-meta-row">
+                <span className="open-dot">Aberto agora</span>
+                <span>•</span>
+                <span className="rating-star">★ 4.9</span>
+                <span>•</span>
+                <span>Doces & Sobremesas</span>
+                {freeMin && (
+                  <>
+                    <span>•</span>
+                    <span className="badge badge-green">
+                      Frete grátis acima de {formatBRL(freeMin)}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
-        )}
+
+          {areas.length > 0 && (
+            <div className="neighborhood-quick-picker">
+              <span style={{ fontSize: '0.84rem', color: 'var(--ink-muted)' }}>📍 Entregar em:</span>
+              <select
+                aria-label="Bairro de entrega"
+                value={selectedAreaId}
+                onChange={(e) => setSelectedAreaId(e.target.value)}
+              >
+                {areas.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.neighborhood} ({formatBRL(a.delivery_fee)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
       </section>
 
       {createdOrder && (
-        <div className="card" style={{ marginBottom: 22, borderColor: 'var(--green)', background: '#f0fdfa' }}>
+        <div
+          className="card"
+          style={{ marginBottom: 22, borderColor: 'var(--green)', background: '#f0fdf4' }}
+        >
           <div className="flex-between">
             <div>
-              <span className="badge badge-green">Pedido Confirmado</span>
-              <h2 style={{ marginTop: 8 }}>Código do pedido: {createdOrder.order_code}</h2>
+              <span className="badge badge-green">✓ Pedido Recebido pela Loja</span>
+              <h2 style={{ marginTop: 8 }}>Código: {createdOrder.order_code}</h2>
               <p className="muted" style={{ marginTop: 4 }}>
-                Bairro: <strong>{createdOrder.neighborhood_snapshot}</strong> • Total:{' '}
+                Entrega em <strong>{createdOrder.neighborhood_snapshot}</strong> • Total:{' '}
                 <strong>{formatBRL(createdOrder.total)}</strong> • Previsão:{' '}
                 <strong>~{createdOrder.estimatedMinutes || 40} min</strong>
               </p>
             </div>
-            <button className="btn btn-secondary" onClick={() => setCreatedOrder(null)}>
-              Fechar aviso
+            <button className="btn btn-secondary btn-sm" onClick={() => setCreatedOrder(null)}>
+              Fechar
             </button>
           </div>
         </div>
       )}
 
       <div className="store-layout">
-        {/* Catálogo do Cardápio */}
+        {/* Coluna do Cardápio */}
         <div>
+          {/* Barra de Busca (mobile) + Categorias roláveis */}
           <div className="filter-bar">
             <input
               type="search"
@@ -324,63 +426,154 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
             </div>
           </div>
 
+          {/* Destaques estilo iFood (exibido quando sem busca e em 'Todos') */}
+          {!loading && category === 'Todos' && !search.trim() && featuredItems.length > 0 && (
+            <section style={{ marginBottom: 24 }}>
+              <div className="section-heading">
+                <h2>🔥 Destaques da Casa</h2>
+                <span className="muted">Mais pedidos</span>
+              </div>
+              <div className="highlights-grid">
+                {featuredItems.map((item) => {
+                  const visual = getCategoryVisual(item.category);
+                  const inCart = cart.find((c) => c.id === item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className="highlight-card"
+                      onClick={() => openProductModal(item)}
+                    >
+                      <div className="highlight-thumb" style={{ background: visual.bg }}>
+                        {item.image_url ? (
+                          <img
+                            src={item.image_url}
+                            alt={item.name}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          />
+                        ) : (
+                          <span>{visual.icon}</span>
+                        )}
+                        {inCart ? (
+                          <span className="quick-qty-badge">{inCart.quantity}×</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="quick-add-btn"
+                            aria-label={`Adicionar ${item.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              addToCart(item, 1);
+                            }}
+                          >
+                            +
+                          </button>
+                        )}
+                      </div>
+                      <div className="highlight-body">
+                        <div className="product-title">{item.name}</div>
+                        <div className="product-price">{formatBRL(item.sale_price)}</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Cardápio agrupado por Categoria */}
           {loading ? (
             <div className="card">Carregando cardápio...</div>
-          ) : filteredMenu.length === 0 ? (
+          ) : groupedByCategory.length === 0 ? (
             <div className="card">Nenhum item encontrado com esse filtro.</div>
           ) : (
-            <div className="menu-grid">
-              {filteredMenu.map((item) => {
-                const inCart = cart.find((c) => c.id === item.id);
-                return (
-                  <article
-                    key={item.id}
-                    className={`product-card ${!item.available ? 'unavailable' : ''}`}
-                  >
-                    <div>
-                      <div className="flex-between" style={{ marginBottom: 8 }}>
-                        <span className="badge badge-neutral">{item.category}</span>
-                        {item.featured && item.available && (
-                          <span className="badge badge-amber">Destaque</span>
-                        )}
-                        {!item.available && <span className="badge badge-red">Indisponível</span>}
-                      </div>
-                      <h3>{item.name}</h3>
-                      <p className="muted" style={{ marginTop: 6 }}>
-                        {item.description || 'Preparado artesanalmente com ingredientes selecionados.'}
-                      </p>
-                    </div>
+            groupedByCategory.map(([catName, items]) => (
+              <section key={catName} className="category-section">
+                <div className="section-heading">
+                  <h2>{catName}</h2>
+                  <span className="muted">{items.length} {items.length === 1 ? 'opção' : 'opções'}</span>
+                </div>
 
-                    <div className="flex-between">
-                      <span className="product-price">{formatBRL(item.sale_price)}</span>
-                      <button
-                        className="btn btn-primary btn-sm"
-                        disabled={!item.available}
-                        onClick={() => addToCart(item)}
+                <div className="menu-grid">
+                  {items.map((item) => {
+                    const inCart = cart.find((c) => c.id === item.id);
+                    const visual = getCategoryVisual(item.category);
+                    return (
+                      <article
+                        key={item.id}
+                        className={`product-card ${!item.available ? 'unavailable' : ''}`}
+                        onClick={() => openProductModal(item)}
                       >
-                        {inCart ? `+ Adicionar (${inCart.quantity})` : '+ Carrinho'}
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                        <div className="product-info">
+                          <div>
+                            <div className="product-title">{item.name}</div>
+                            <p className="product-desc" style={{ marginTop: 4 }}>
+                              {item.description || 'Preparado artesanalmente com ingredientes selecionados.'}
+                            </p>
+                          </div>
+                          <div className="flex-gap">
+                            <span className="product-price">{formatBRL(item.sale_price)}</span>
+                            {!item.available && <span className="badge badge-red">Esgotado</span>}
+                          </div>
+                        </div>
+
+                        <div className="product-media" style={{ background: visual.bg }}>
+                          {item.image_url ? (
+                            <img src={item.image_url} alt={item.name} />
+                          ) : (
+                            <span>{visual.icon}</span>
+                          )}
+                          {item.available && (
+                            inCart ? (
+                              <button
+                                type="button"
+                                className="quick-qty-badge"
+                                style={{ border: 'none', cursor: 'pointer' }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  addToCart(item, 1);
+                                }}
+                              >
+                                {inCart.quantity} +
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="quick-add-btn"
+                                aria-label={`Adicionar ${item.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  addToCart(item, 1);
+                                }}
+                              >
+                                +
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            ))
           )}
         </div>
 
-        {/* Carrinho e Checkout */}
+        {/* Sacola / Checkout estilo iFood */}
         {mobileCartOpen && (
-          <div
-            className="mobile-cart-backdrop"
-            onClick={() => setMobileCartOpen(false)}
-          />
+          <div className="mobile-cart-backdrop" onClick={() => setMobileCartOpen(false)} />
         )}
         <aside className={`card cart-panel ${mobileCartOpen ? 'mobile-open' : ''}`}>
           <div className="flex-between" style={{ marginBottom: 12 }}>
-            <h2>Seu Carrinho</h2>
+            <div>
+              <h2>Sua Sacola</h2>
+              {selectedArea && (
+                <div className="muted">Entrega em {selectedArea.neighborhood}</div>
+              )}
+            </div>
             <div className="flex-gap">
               {cart.length > 0 && (
-                <button className="btn btn-secondary btn-sm" onClick={() => setCart([])}>
+                <button className="btn btn-ghost btn-sm" onClick={() => setCart([])}>
                   Limpar
                 </button>
               )}
@@ -395,23 +588,50 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
           </div>
 
           {cart.length === 0 ? (
-            <p className="muted">Seu carrinho está vazio. Adicione produtos do cardápio ao lado.</p>
+            <div style={{ textAlign: 'center', padding: '26px 10px' }}>
+              <div style={{ fontSize: '2.4rem', marginBottom: 8 }}>🛍️</div>
+              <strong>Sua sacola está vazia</strong>
+              <p className="muted" style={{ marginTop: 4 }}>
+                Adicione doces do cardápio para calcular o frete do seu bairro e aplicar cupons.
+              </p>
+            </div>
           ) : (
             <div>
+              {/* Barra de Progresso de Frete Grátis (Melhoria Dociê) */}
+              {freeMin !== null && (
+                <div className="shipping-progress">
+                  {remainingForFreeShipping === 0 ? (
+                    <strong>🎉 Você ganhou Frete Grátis em {selectedArea.neighborhood}!</strong>
+                  ) : (
+                    <span>
+                      Faltam <strong>{formatBRL(remainingForFreeShipping)}</strong> para{' '}
+                      <strong>Frete Grátis</strong> em {selectedArea.neighborhood}
+                    </span>
+                  )}
+                  <div className="shipping-progress-track">
+                    <div
+                      className="shipping-progress-fill"
+                      style={{ width: `${freeShippingPct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {cart.map((item) => (
                 <div key={item.id} className="cart-item">
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontWeight: 600 }}>{item.name}</div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: '0.92rem' }}>{item.name}</div>
                     <div className="muted">
-                      {formatBRL(item.sale_price)} × {item.quantity} ={' '}
-                      <strong>{formatBRL(Number(item.sale_price) * item.quantity)}</strong>
+                      {formatBRL(Number(item.sale_price) * item.quantity)}
                     </div>
                   </div>
                   <div className="qty-control">
                     <button type="button" onClick={() => updateQty(item.id, -1)}>
-                      −
+                      {item.quantity === 1 ? '🗑' : '−'}
                     </button>
-                    <span>{item.quantity}</span>
+                    <span style={{ fontWeight: 700, minWidth: 18, textAlign: 'center' }}>
+                      {item.quantity}
+                    </span>
                     <button type="button" onClick={() => updateQty(item.id, 1)}>
                       +
                     </button>
@@ -419,9 +639,9 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
                 </div>
               ))}
 
-              {/* Área de atendimento por bairro */}
+              {/* Bairro de entrega */}
               <div className="field" style={{ marginTop: 14 }}>
-                <label>Bairro para Entrega (Área de Atendimento)</label>
+                <label>Bairro para Entrega</label>
                 <select
                   className="input"
                   value={selectedAreaId}
@@ -430,59 +650,55 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
                   <option value="">Selecione o bairro...</option>
                   {areas.map((area) => (
                     <option key={area.id} value={area.id}>
-                      {area.neighborhood} — Frete {formatBRL(area.delivery_fee)} ({area.estimated_minutes} min)
+                      {area.neighborhood} — {formatBRL(area.delivery_fee)} ({area.estimated_minutes} min)
                     </option>
                   ))}
                 </select>
-                {selectedArea?.free_shipping_min_order && (
-                  <span className="muted">
-                    Frete grátis em {selectedArea.neighborhood} para pedidos a partir de{' '}
-                    <strong>{formatBRL(selectedArea.free_shipping_min_order)}</strong>.
-                  </span>
-                )}
               </div>
 
-              {/* Cupom de desconto */}
-              <form onSubmit={handleApplyCoupon} style={{ marginTop: 14 }}>
+              {/* Cupom */}
+              <form onSubmit={handleApplyCoupon} style={{ marginTop: 12 }}>
                 <div className="field">
                   <label>Cupom de Desconto</label>
                   <div className="flex-gap">
                     <input
                       className="input"
                       style={{ flex: 1, textTransform: 'uppercase' }}
-                      placeholder="Ex: DOCIE10"
+                      placeholder="Digite seu cupom (ex: DOCIE10)"
                       value={couponInput}
                       onChange={(e) => setCouponInput(e.target.value)}
                     />
                     <button type="submit" className="btn btn-secondary">
                       Aplicar
                     </button>
-                    {appliedCouponCode && (
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => {
-                          setAppliedCouponCode('');
-                          setCouponInput('');
-                        }}
-                      >
-                        Remover
-                      </button>
-                    )}
                   </div>
                 </div>
+                {appliedCouponCode && (
+                  <div className="coupon-ticket">
+                    <span>🎟️ {appliedCouponCode} (−{formatBRL(displayDiscount)})</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '2px 6px', color: 'var(--green)' }}
+                      onClick={() => {
+                        setAppliedCouponCode('');
+                        setCouponInput('');
+                      }}
+                    >
+                      Remover
+                    </button>
+                  </div>
+                )}
               </form>
 
-              {/* Resumo de valores */}
+              {/* Resumo financeiro */}
               <div className="summary-rows">
                 <div className="summary-row">
-                  <span>Subtotal dos produtos</span>
+                  <span>Subtotal</span>
                   <span>{formatBRL(displaySubtotal)}</span>
                 </div>
                 <div className="summary-row">
-                  <span>
-                    Frete {selectedArea ? `(${selectedArea.neighborhood})` : ''}
-                  </span>
+                  <span>Taxa de entrega</span>
                   <span>
                     {quote?.freeShippingApplied ? (
                       <span className="badge badge-green">Grátis</span>
@@ -498,13 +714,16 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
                   </div>
                 )}
                 <div className="summary-row total">
-                  <span>Total do Pedido</span>
+                  <span>Total</span>
                   <span>{quoting ? '...' : formatBRL(displayTotal)}</span>
                 </div>
               </div>
 
-              {/* Dados do cliente e endereço */}
-              <form onSubmit={handleSubmitOrder} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {/* Checkout */}
+              <form
+                onSubmit={handleSubmitOrder}
+                style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+              >
                 <div className="field">
                   <label>Seu Nome *</label>
                   <input
@@ -547,46 +766,55 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
                     />
                   </div>
                 </div>
-                <div className="form-grid">
-                  <div className="field">
-                    <label>Complemento</label>
-                    <input
-                      className="input"
-                      value={addressComplement}
-                      onChange={(e) => setAddressComplement(e.target.value)}
-                      placeholder="Apto 42"
-                    />
-                  </div>
-                  <div className="field">
-                    <label>Pagamento</label>
-                    <select
-                      className="input"
-                      value={paymentMethod}
-                      onChange={(e) => setPaymentMethod(e.target.value)}
-                    >
-                      <option value="PIX">PIX</option>
-                      <option value="CARTAO_ENTREGA">Cartão na Entrega</option>
-                      <option value="DINHEIRO">Dinheiro</option>
-                    </select>
+                <div className="field">
+                  <label>Complemento / Referência</label>
+                  <input
+                    className="input"
+                    value={addressComplement}
+                    onChange={(e) => setAddressComplement(e.target.value)}
+                    placeholder="Apto 42, Bloco B"
+                  />
+                </div>
+
+                <div className="field">
+                  <label>Forma de Pagamento</label>
+                  <div className="payment-chips">
+                    {[
+                      { id: 'PIX', label: '⚡ PIX' },
+                      { id: 'CARTAO_ENTREGA', label: '💳 Cartão' },
+                      { id: 'DINHEIRO', label: '💵 Dinheiro' },
+                    ].map((pm) => (
+                      <button
+                        key={pm.id}
+                        type="button"
+                        className={`payment-chip ${paymentMethod === pm.id ? 'active' : ''}`}
+                        onClick={() => setPaymentMethod(pm.id)}
+                      >
+                        {pm.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
+
                 <div className="field">
-                  <label>Observações</label>
+                  <label>Observações do pedido</label>
                   <input
                     className="input"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Ex: sem embalagem de presente, troco para 100"
+                    placeholder="Ex: tocar interfone, troco para 100"
                   />
                 </div>
 
                 <button
                   type="submit"
                   className="btn btn-primary"
-                  style={{ marginTop: 6, padding: '12px 16px', fontSize: '1rem' }}
+                  style={{ marginTop: 6, padding: '13px 16px', fontSize: '0.98rem' }}
                   disabled={submitting || !selectedAreaId}
                 >
-                  {submitting ? 'Enviando pedido...' : `Finalizar Pedido • ${formatBRL(displayTotal)}`}
+                  {submitting
+                    ? 'Enviando pedido...'
+                    : `Fazer Pedido • ${formatBRL(displayTotal)}`}
                 </button>
               </form>
             </div>
@@ -594,25 +822,103 @@ export function StorefrontPage({ cart, setCart, onOrderCreated, showToast }) {
         </aside>
       </div>
 
-      {/* Barra fixa do carrinho para dispositivos móveis */}
-      {cartCount > 0 && !mobileCartOpen && (
-        <div className="mobile-cart-bar">
-          <div>
-            <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
-              {cartCount} {cartCount === 1 ? 'item' : 'itens'} no carrinho
+      {/* Modal de Detalhes do Produto estilo iFood */}
+      {selectedProduct && (
+        <div className="modal-backdrop" onClick={() => setSelectedProduct(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="flex-between" style={{ marginBottom: 14 }}>
+              <span className="badge badge-neutral">{selectedProduct.category}</span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setSelectedProduct(null)}
+              >
+                ✕
+              </button>
             </div>
-            <div style={{ fontSize: '0.82rem', opacity: 0.9 }}>
-              Total estimado: {formatBRL(displayTotal)}
+
+            <div
+              style={{
+                height: 160,
+                borderRadius: 14,
+                background: getCategoryVisual(selectedProduct.category).bg,
+                display: 'grid',
+                placeItems: 'center',
+                fontSize: '4rem',
+                marginBottom: 16,
+                overflow: 'hidden',
+              }}
+            >
+              {selectedProduct.image_url ? (
+                <img
+                  src={selectedProduct.image_url}
+                  alt={selectedProduct.name}
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              ) : (
+                <span>{getCategoryVisual(selectedProduct.category).icon}</span>
+              )}
+            </div>
+
+            <h2>{selectedProduct.name}</h2>
+            <p className="muted" style={{ marginTop: 8, fontSize: '0.92rem' }}>
+              {selectedProduct.description || 'Preparado artesanalmente com ingredientes selecionados.'}
+            </p>
+            <div
+              style={{
+                fontSize: '1.3rem',
+                fontWeight: 800,
+                color: 'var(--ink)',
+                marginTop: 12,
+              }}
+            >
+              {formatBRL(selectedProduct.sale_price)}
+            </div>
+
+            <div className="flex-between" style={{ marginTop: 22, gap: 12 }}>
+              <div className="qty-control" style={{ padding: '4px 10px' }}>
+                <button
+                  type="button"
+                  onClick={() => setModalQty((q) => Math.max(1, q - 1))}
+                >
+                  −
+                </button>
+                <span style={{ fontWeight: 800, minWidth: 24, textAlign: 'center' }}>
+                  {modalQty}
+                </span>
+                <button type="button" onClick={() => setModalQty((q) => q + 1)}>
+                  +
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ flex: 1, padding: '12px 18px' }}
+                onClick={() => {
+                  addToCart(selectedProduct, modalQty);
+                  setSelectedProduct(null);
+                }}
+              >
+                Adicionar • {formatBRL(Number(selectedProduct.sale_price) * modalQty)}
+              </button>
             </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setMobileCartOpen(true)}
-          >
-            Ver Carrinho
-          </button>
         </div>
+      )}
+
+      {/* Barra fixa inferior mobile estilo iFood */}
+      {cartCount > 0 && !mobileCartOpen && (
+        <button
+          type="button"
+          className="mobile-cart-bar"
+          onClick={() => setMobileCartOpen(true)}
+        >
+          <span style={{ fontWeight: 700 }}>
+            🛍️ Ver sacola ({cartCount} {cartCount === 1 ? 'item' : 'itens'})
+          </span>
+          <span style={{ fontWeight: 800, fontSize: '1rem' }}>{formatBRL(displayTotal)}</span>
+        </button>
       )}
     </div>
   );

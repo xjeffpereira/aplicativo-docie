@@ -19,6 +19,7 @@ const EMPTY_FORM = {
 export function StockTab({ stockItems, onReload, showToast }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState(null);
+  const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [checkingId, setCheckingId] = useState(null);
   const [checkingAll, setCheckingAll] = useState(false);
@@ -27,6 +28,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
 
   function startEdit(item) {
     setEditingId(item.id);
+    setFormOpen(true);
     setForm({
       name: item.name,
       sku: item.sku || '',
@@ -44,6 +46,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
 
   function resetForm() {
     setEditingId(null);
+    setFormOpen(false);
     setForm(EMPTY_FORM);
   }
 
@@ -173,7 +176,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* Cadastro / Edição */}
+      {formOpen && (
       <form onSubmit={handleSubmit} className="card">
         <div className="flex-between" style={{ marginBottom: 14 }}>
           <div>
@@ -182,11 +185,9 @@ export function StockTab({ stockItems, onReload, showToast }) {
               Informe um termo de busca ou URL para consultar automaticamente preços e promoções na rede.
             </p>
           </div>
-          {editingId && (
-            <button type="button" className="btn btn-secondary" onClick={resetForm}>
-              Cancelar Edição
-            </button>
-          )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={resetForm}>
+            Fechar Formulário
+          </button>
         </div>
 
         <div className="form-grid">
@@ -300,23 +301,39 @@ export function StockTab({ stockItems, onReload, showToast }) {
           </button>
         </div>
       </form>
+      )}
 
       {/* Lista de Estoque + Cotações na Rede */}
       <div className="card">
         <div className="flex-between" style={{ marginBottom: 14 }}>
           <div>
-            <h2>Estoque & Monitoramento de Preços na Rede</h2>
+            <h2>Estoque & Radar de Preços na Rede</h2>
             <p className="muted">
               Consulte preços na rede para encontrar promoções e atualizar o custo dos produtos do cardápio.
             </p>
           </div>
-          <button
-            className="btn btn-success"
-            disabled={checkingAll}
-            onClick={handleCheckAll}
-          >
-            {checkingAll ? 'Consultando rede...' : 'Buscar Todos na Rede Agora'}
-          </button>
+          <div className="flex-gap">
+            {!formOpen && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setEditingId(null);
+                  setForm(EMPTY_FORM);
+                  setFormOpen(true);
+                }}
+              >
+                + Novo Insumo
+              </button>
+            )}
+            <button
+              className="btn btn-success"
+              disabled={checkingAll}
+              onClick={handleCheckAll}
+            >
+              {checkingAll ? 'Consultando rede...' : '🔎 Buscar Todos na Rede'}
+            </button>
+          </div>
         </div>
 
         <div className="table-wrap">

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api, getAdminToken, setAdminToken } from '../api/client.js';
 import { CouponsTab } from '../components/admin/CouponsTab.jsx';
 import { MenuTab } from '../components/admin/MenuTab.jsx';
@@ -6,7 +6,7 @@ import { OrdersTab } from '../components/admin/OrdersTab.jsx';
 import { ServiceAreasTab } from '../components/admin/ServiceAreasTab.jsx';
 import { StockTab } from '../components/admin/StockTab.jsx';
 import { SuggestionsTab } from '../components/admin/SuggestionsTab.jsx';
-import { ACTIVE_ORDER_STATUSES, formatBRL } from '../utils/format.js';
+import { formatBRL } from '../utils/format.js';
 
 export function AdminPage({ showToast, onAuthChange }) {
   const [token, setToken] = useState(getAdminToken);
@@ -85,135 +85,217 @@ export function AdminPage({ showToast, onAuthChange }) {
 
   if (!token) {
     return (
-      <div style={{ maxWidth: 440, margin: '32px auto' }}>
-        <form onSubmit={handleLogin} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div>
-            <h2>Acesso Administrativo</h2>
-            <p className="muted" style={{ marginTop: 4 }}>
-              Entre para gerenciar pedidos, estoque com busca de preços na rede, cardápio, bairros e cupons.
+      <main className="container">
+        <div style={{ maxWidth: 440, margin: '36px auto' }}>
+          <form
+            onSubmit={handleLogin}
+            className="card"
+            style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 26 }}
+          >
+            <div style={{ textAlign: 'center', marginBottom: 4 }}>
+              <div
+                className="brand-mark"
+                style={{ margin: '0 auto 12px', width: 52, height: 52, fontSize: '1.4rem' }}
+              >
+                D
+              </div>
+              <h2>Portal do Parceiro • Dociê</h2>
+              <p className="muted" style={{ marginTop: 4 }}>
+                Acesse o Gestor de Pedidos, Estoque com Radar de Preços, Cardápio, Bairros e Cupons.
+              </p>
+            </div>
+            <div className="field">
+              <label>E-mail do Administrador</label>
+              <input
+                type="email"
+                required
+                className="input"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Senha</label>
+              <input
+                type="password"
+                required
+                className="input"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={loggingIn}>
+              {loggingIn ? 'Entrando...' : 'Entrar no Gestor'}
+            </button>
+            <p className="muted" style={{ fontSize: '0.78rem', textAlign: 'center' }}>
+              Acesso padrão: <code>admin@docie.com.br</code> / <code>admin123</code>
             </p>
-          </div>
-          <div className="field">
-            <label>E-mail do Administrador</label>
-            <input
-              type="email"
-              required
-              className="input"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label>Senha</label>
-            <input
-              type="password"
-              required
-              className="input"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-            />
-          </div>
-          <button type="submit" className="btn btn-primary" disabled={loggingIn}>
-            {loggingIn ? 'Entrando...' : 'Entrar no Painel Admin'}
-          </button>
-          <p className="muted" style={{ fontSize: '0.78rem' }}>
-            Credencial inicial padrão (seed): <code>admin@docie.com.br</code> / <code>admin123</code>
-          </p>
-        </form>
-      </div>
+          </form>
+        </div>
+      </main>
     );
   }
 
-  const tabs = [
-    { id: 'orders', label: `Pedidos (${orders.length})` },
-    { id: 'stock', label: `Estoque & Rede (${stockItems.length})` },
-    { id: 'menu', label: `Cardápio & Receitas (${menuItems.length})` },
-    { id: 'suggestions', label: `Sugestões de Preço (${suggestions.length})` },
-    { id: 'areas', label: `Bairros & Frete (${areas.length})` },
-    { id: 'coupons', label: `Cupons (${coupons.length})` },
+  const pendingOrders = dashboard?.revenue?.pending_orders_count ?? 0;
+  const lowStockCount = dashboard?.lowStockCount ?? 0;
+  const pendingSuggestions = dashboard?.pendingSuggestionsCount ?? 0;
+
+  const navItems = [
+    {
+      id: 'orders',
+      icon: '🧾',
+      label: 'Gestor de Pedidos',
+      count: pendingOrders > 0 ? `${pendingOrders} novo(s)` : orders.length,
+      alert: pendingOrders > 0,
+    },
+    {
+      id: 'stock',
+      icon: '📦',
+      label: 'Estoque & Radar',
+      count: lowStockCount > 0 ? `${lowStockCount} baixo` : stockItems.length,
+      alert: lowStockCount > 0,
+    },
+    {
+      id: 'menu',
+      icon: '🍰',
+      label: 'Cardápio & Receitas',
+      count: menuItems.length,
+      alert: false,
+    },
+    {
+      id: 'suggestions',
+      icon: '💡',
+      label: 'Sugestões de Preço',
+      count: pendingSuggestions,
+      alert: pendingSuggestions > 0,
+    },
+    {
+      id: 'areas',
+      icon: '📍',
+      label: 'Bairros & Frete',
+      count: areas.length,
+      alert: false,
+    },
+    {
+      id: 'coupons',
+      icon: '🎟️',
+      label: 'Cupons',
+      count: coupons.length,
+      alert: false,
+    },
   ];
 
   return (
-    <div>
-      {dashboard && (
-        <div className="kpi-grid">
-          <div className="kpi-card">
-            <div className="kpi-label">Faturamento (Pedidos Ativos)</div>
-            <div className="kpi-value" style={{ color: 'var(--accent)' }}>
-              {formatBRL(dashboard.revenue?.total_revenue)}
-            </div>
+    <div className="admin-shell">
+      {/* Sidebar estilo Portal do Parceiro iFood */}
+      <aside className="admin-sidebar">
+        <div className="admin-store-status">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, color: '#fff' }}>
+            <span
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: '50%',
+                background: '#22c55e',
+                display: 'inline-block',
+              }}
+            />
+            Loja Aberta
           </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Pedidos Pendentes</div>
-            <div className="kpi-value">{dashboard.revenue?.pending_orders_count ?? 0}</div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Alertas de Estoque Baixo</div>
-            <div className="kpi-value" style={{ color: dashboard.lowStockCount > 0 ? 'var(--red)' : 'var(--green)' }}>
-              {dashboard.lowStockCount}
-            </div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Promoções na Rede</div>
-            <div className="kpi-value" style={{ color: 'var(--green)' }}>
-              {dashboard.promoFoundCount}
-            </div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Sugestões de Preço</div>
-            <div className="kpi-value" style={{ color: 'var(--gold)' }}>
-              {dashboard.pendingSuggestionsCount}
-            </div>
+          <div style={{ fontSize: '0.76rem', color: '#a1a1aa', marginTop: 4 }}>
+            Recebendo pedidos online
           </div>
         </div>
-      )}
 
-      <div className="tabs-bar">
-        {tabs.map((t) => (
+        {navItems.map((item) => (
           <button
-            key={t.id}
-            className={`nav-pill ${tab === t.id ? 'active' : ''}`}
-            onClick={() => setTab(t.id)}
+            key={item.id}
+            type="button"
+            className={`admin-nav-btn ${tab === item.id ? 'active' : ''}`}
+            onClick={() => setTab(item.id)}
           >
-            {t.label}
+            <span>
+              {item.icon} {item.label}
+            </span>
+            <span className={`admin-nav-count ${item.alert && tab !== item.id ? 'alert' : ''}`}>
+              {item.count}
+            </span>
           </button>
         ))}
-      </div>
+      </aside>
 
-      {loading && orders.length === 0 ? (
-        <div className="card">Carregando painel administrativo...</div>
-      ) : (
-        <>
-          {tab === 'orders' && (
-            <OrdersTab orders={orders} onReload={loadAllAdminData} showToast={showToast} />
-          )}
-          {tab === 'stock' && (
-            <StockTab stockItems={stockItems} onReload={loadAllAdminData} showToast={showToast} />
-          )}
-          {tab === 'menu' && (
-            <MenuTab
-              menuItems={menuItems}
-              stockItems={stockItems}
-              onReload={loadAllAdminData}
-              showToast={showToast}
-            />
-          )}
-          {tab === 'suggestions' && (
-            <SuggestionsTab
-              suggestions={suggestions}
-              onReload={loadAllAdminData}
-              showToast={showToast}
-            />
-          )}
-          {tab === 'areas' && (
-            <ServiceAreasTab areas={areas} onReload={loadAllAdminData} showToast={showToast} />
-          )}
-          {tab === 'coupons' && (
-            <CouponsTab coupons={coupons} onReload={loadAllAdminData} showToast={showToast} />
-          )}
-        </>
-      )}
+      {/* Conteúdo Principal do Portal */}
+      <main className="admin-main">
+        {dashboard && (
+          <div className="kpi-grid">
+            <div className="kpi-card">
+              <div className="kpi-label">Faturamento (Ativos)</div>
+              <div className="kpi-value" style={{ color: 'var(--accent)' }}>
+                {formatBRL(dashboard.revenue?.total_revenue)}
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Aguardando Aceite</div>
+              <div className="kpi-value" style={{ color: pendingOrders > 0 ? 'var(--gold)' : 'var(--ink)' }}>
+                {pendingOrders}
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Estoque Baixo</div>
+              <div className="kpi-value" style={{ color: lowStockCount > 0 ? 'var(--red)' : 'var(--green)' }}>
+                {lowStockCount}
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Promoções na Rede</div>
+              <div className="kpi-value" style={{ color: 'var(--green)' }}>
+                {dashboard.promoFoundCount}
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Sugestões de Preço</div>
+              <div className="kpi-value" style={{ color: 'var(--purple)' }}>
+                {pendingSuggestions}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {loading && orders.length === 0 ? (
+          <div className="card">Carregando painel administrativo...</div>
+        ) : (
+          <>
+            {tab === 'orders' && (
+              <OrdersTab orders={orders} onReload={loadAllAdminData} showToast={showToast} />
+            )}
+            {tab === 'stock' && (
+              <StockTab stockItems={stockItems} onReload={loadAllAdminData} showToast={showToast} />
+            )}
+            {tab === 'menu' && (
+              <MenuTab
+                menuItems={menuItems}
+                stockItems={stockItems}
+                onReload={loadAllAdminData}
+                showToast={showToast}
+              />
+            )}
+            {tab === 'suggestions' && (
+              <SuggestionsTab
+                suggestions={suggestions}
+                onReload={loadAllAdminData}
+                showToast={showToast}
+              />
+            )}
+            {tab === 'areas' && (
+              <ServiceAreasTab areas={areas} onReload={loadAllAdminData} showToast={showToast} />
+            )}
+            {tab === 'coupons' && (
+              <CouponsTab coupons={coupons} onReload={loadAllAdminData} showToast={showToast} />
+            )}
+          </>
+        )}
+      </main>
     </div>
   );
 }

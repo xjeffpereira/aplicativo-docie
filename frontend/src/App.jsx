@@ -28,6 +28,8 @@ export default function App() {
       return [];
     }
   });
+  const [search, setSearch] = useState('');
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [lastOrderCode, setLastOrderCode] = useState('');
   const [adminLoggedIn, setAdminLoggedIn] = useState(() => Boolean(getAdminToken()));
   const [toast, setToast] = useState(null);
@@ -71,6 +73,7 @@ export default function App() {
   }
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const cartSubtotal = cart.reduce((sum, item) => sum + Number(item.sale_price) * item.quantity, 0);
 
   return (
     <div>
@@ -78,26 +81,33 @@ export default function App() {
         mode={mode}
         onChangeMode={setMode}
         cartCount={cartCount}
+        cartSubtotal={cartSubtotal}
+        search={search}
+        onSearchChange={setSearch}
+        onOpenBag={() => setMobileCartOpen(true)}
         adminLoggedIn={adminLoggedIn}
         onLogout={handleLogout}
       />
 
-      <main className="container">
-        {mode === 'store' && (
-          <StorefrontPage
-            cart={cart}
-            setCart={setCart}
-            showToast={showToast}
-            onOrderCreated={(code) => {
-              setLastOrderCode(code);
-            }}
-          />
-        )}
-        {mode === 'track' && <TrackOrderPage initialOrderCode={lastOrderCode} />}
-        {mode === 'admin' && (
-          <AdminPage showToast={showToast} onAuthChange={setAdminLoggedIn} />
-        )}
-      </main>
+      {mode === 'admin' ? (
+        <AdminPage showToast={showToast} onAuthChange={setAdminLoggedIn} />
+      ) : (
+        <main className="container">
+          {mode === 'store' && (
+            <StorefrontPage
+              cart={cart}
+              setCart={setCart}
+              search={search}
+              setSearch={setSearch}
+              mobileCartOpen={mobileCartOpen}
+              setMobileCartOpen={setMobileCartOpen}
+              showToast={showToast}
+              onOrderCreated={(code) => setLastOrderCode(code)}
+            />
+          )}
+          {mode === 'track' && <TrackOrderPage initialOrderCode={lastOrderCode} />}
+        </main>
+      )}
 
       <Toast toast={toast} />
     </div>

@@ -16,10 +16,12 @@ const EMPTY_MENU_FORM = {
 export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
   const [form, setForm] = useState(EMPTY_MENU_FORM);
   const [editingId, setEditingId] = useState(null);
+  const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
   function startEdit(item) {
     setEditingId(item.id);
+    setFormOpen(true);
     setForm({
       name: item.name,
       category: item.category,
@@ -37,6 +39,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
 
   function resetForm() {
     setEditingId(null);
+    setFormOpen(false);
     setForm(EMPTY_MENU_FORM);
   }
 
@@ -120,6 +123,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {formOpen && (
       <form onSubmit={handleSubmit} className="card">
         <div className="flex-between" style={{ marginBottom: 14 }}>
           <div>
@@ -128,11 +132,9 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
               Vincule os insumos do estoque na ficha técnica para calcular o custo real e gerar sugestões de preço.
             </p>
           </div>
-          {editingId && (
-            <button type="button" className="btn btn-secondary" onClick={resetForm}>
-              Cancelar Edição
-            </button>
-          )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={resetForm}>
+            Fechar Formulário
+          </button>
         </div>
 
         <div className="form-grid">
@@ -267,10 +269,29 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
           </button>
         </div>
       </form>
+      )}
 
       {/* Tabela do Cardápio */}
       <div className="card">
-        <h2 style={{ marginBottom: 14 }}>Produtos do Cardápio & Custos</h2>
+        <div className="flex-between" style={{ marginBottom: 14 }}>
+          <div>
+            <h2>Cardápio & Saúde de Margens</h2>
+            <p className="muted">Controle disponibilidade, custo por ficha técnica e margem real de cada produto.</p>
+          </div>
+          {!formOpen && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setEditingId(null);
+                setForm(EMPTY_MENU_FORM);
+                setFormOpen(true);
+              }}
+            >
+              + Novo Produto
+            </button>
+          )}
+        </div>
         <div className="table-wrap">
           <table>
             <thead>
@@ -315,6 +336,20 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                     </div>
                     <div className="muted">
                       Margem: <strong>{item.currentMarginPct}%</strong> (alvo {item.target_margin_pct}%)
+                    </div>
+                    <div className="margin-bar">
+                      <div
+                        className="margin-bar-fill"
+                        style={{
+                          width: `${Math.max(0, Math.min(100, Number(item.currentMarginPct)))}%`,
+                          background:
+                            Number(item.currentMarginPct) >= Number(item.target_margin_pct)
+                              ? '#16a34a'
+                              : Number(item.currentMarginPct) >= Number(item.target_margin_pct) - 10
+                              ? '#d97706'
+                              : '#dc2626',
+                        }}
+                      />
                     </div>
                   </td>
                   <td>
