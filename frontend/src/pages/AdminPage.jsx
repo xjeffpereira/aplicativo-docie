@@ -173,7 +173,7 @@ export function AdminPage({ showToast, onAuthChange }) {
     {
       id: 'areas',
       icon: '📍',
-      label: 'Bairros & Frete',
+      label: 'Bairros & Entrega',
       count: areas.length,
       alert: false,
     },

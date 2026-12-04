@@ -110,6 +110,12 @@ export const api = {
     request(`/admin/suggestions/${id}/dismiss`, { method: 'POST', auth: true }),
 
   getAdminServiceAreas: () => request('/admin/service-areas', { auth: true }),
+  setGlobalFreeDeliveryMin: (freeShippingMinOrder, onlyActive = false) =>
+    request('/admin/service-areas/free-delivery-min', {
+      method: 'PATCH',
+      auth: true,
+      body: { freeShippingMinOrder, onlyActive },
+    }),
   createServiceArea: (payload) =>
     request('/admin/service-areas', { method: 'POST', auth: true, body: payload }),
   updateServiceArea: (id, payload) =>

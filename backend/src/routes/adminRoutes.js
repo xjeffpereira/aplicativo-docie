@@ -755,6 +755,36 @@ export function createAdminRouter(db, options = {}) {
     }
   });
 
+  // Bulk update minimum order value for free delivery across all (or active) neighborhoods
+  router.patch('/service-areas/free-delivery-min', async (req, res, next) => {
+    try {
+      const { freeShippingMinOrder, onlyActive = false } = req.body || {};
+      const parsedValue =
+        freeShippingMinOrder === null || freeShippingMinOrder === '' || freeShippingMinOrder === undefined
+          ? null
+          : roundCurrency(freeShippingMinOrder);
+
+      if (parsedValue !== null && (!Number.isFinite(parsedValue) || parsedValue < 0)) {
+        return res
+          .status(400)
+          .json({ error: 'Informe um valor mínimo válido para entrega grátis.' });
+      }
+
+      const whereClause = onlyActive ? 'WHERE active = TRUE' : '';
+      const { rows } = await db.query(
+        `UPDATE service_areas
+         SET free_shipping_min_order = $1, updated_at = NOW()
+         ${whereClause}
+         RETURNING *`,
+        [parsedValue]
+      );
+
+      res.json({ updatedCount: rows.length, areas: rows });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/service-areas', async (req, res, next) => {
     try {
       const {

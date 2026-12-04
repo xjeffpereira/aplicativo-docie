@@ -12,10 +12,23 @@ const EMPTY_AREA = {
   notes: '',
 };
 
+const FREE_DELIVERY_PRESETS = [
+  { label: 'R$ 50', value: '50' },
+  { label: 'R$ 80', value: '80' },
+  { label: 'R$ 100', value: '100' },
+  { label: 'R$ 120', value: '120' },
+  { label: 'R$ 150', value: '150' },
+  { label: 'Sem entrega grátis', value: '' },
+];
+
 export function ServiceAreasTab({ areas, onReload, showToast }) {
   const [form, setForm] = useState(EMPTY_AREA);
   const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
+
+  const [globalFreeMin, setGlobalFreeMin] = useState('80');
+  const [onlyActiveAreas, setOnlyActiveAreas] = useState(true);
+  const [applyingGlobal, setApplyingGlobal] = useState(false);
 
   function startEdit(area) {
     setEditingId(area.id);
@@ -33,6 +46,26 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
   function resetForm() {
     setEditingId(null);
     setForm(EMPTY_AREA);
+  }
+
+  async function handleApplyGlobalFreeDelivery(e) {
+    e.preventDefault();
+    try {
+      setApplyingGlobal(true);
+      const val = globalFreeMin === '' ? null : Number(globalFreeMin);
+      const res = await api.setGlobalFreeDeliveryMin(val, onlyActiveAreas);
+      showToast(
+        val === null
+          ? `Entrega grátis removida em ${res.updatedCount} bairro(s).`
+          : `Entrega grátis acima de ${formatBRL(val)} aplicada em ${res.updatedCount} bairro(s)!`,
+        'success'
+      );
+      await onReload();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setApplyingGlobal(false);
+    }
   }
 
   async function handleSubmit(e) {
@@ -89,12 +122,72 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Configuração rápida de Valor Mínimo para Entrega Grátis */}
+      <form
+        onSubmit={handleApplyGlobalFreeDelivery}
+        className="card"
+        style={{ borderColor: 'var(--green)', background: '#f0fdf4' }}
+      >
+        <div className="flex-between" style={{ marginBottom: 12 }}>
+          <div>
+            <h2>🎁 Valor Mínimo para Entrega Grátis</h2>
+            <p className="muted">
+              Selecione um valor mínimo padrão para liberar <strong>Entrega Grátis</strong> automaticamente na sacola do cliente (você ainda pode personalizar por bairro abaixo).
+            </p>
+          </div>
+        </div>
+
+        <div className="flex-gap" style={{ marginBottom: 12 }}>
+          {FREE_DELIVERY_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              className={`chip ${String(globalFreeMin) === preset.value ? 'active' : ''}`}
+              onClick={() => setGlobalFreeMin(preset.value)}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-between" style={{ gap: 12 }}>
+          <div className="flex-gap" style={{ flex: 1 }}>
+            <div className="field" style={{ maxWidth: 230, flex: 1 }}>
+              <label>Valor mínimo personalizado (R$)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                className="input"
+                value={globalFreeMin}
+                onChange={(e) => setGlobalFreeMin(e.target.value)}
+                placeholder="Deixe vazio p/ desativar"
+              />
+            </div>
+
+            <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.86rem', marginTop: 18 }}>
+              <input
+                type="checkbox"
+                checked={onlyActiveAreas}
+                onChange={(e) => setOnlyActiveAreas(e.target.checked)}
+              />
+              Aplicar apenas aos bairros ativos
+            </label>
+          </div>
+
+          <button type="submit" className="btn btn-success" disabled={applyingGlobal}>
+            {applyingGlobal ? 'Aplicando...' : 'Aplicar Valor de Entrega Grátis'}
+          </button>
+        </div>
+      </form>
+
+      {/* Cadastro / Edição individual por bairro */}
       <form onSubmit={handleSubmit} className="card">
         <div className="flex-between" style={{ marginBottom: 14 }}>
           <div>
-            <h2>{editingId ? 'Editar Bairro / Frete' : 'Definir Área de Atendimento por Bairro'}</h2>
+            <h2>{editingId ? 'Editar Bairro / Entrega' : 'Definir Área de Atendimento por Bairro'}</h2>
             <p className="muted">
-              Defina os bairros atendidos, a taxa de entrega calculada no carrinho e a regra opcional de frete grátis.
+              Defina os bairros atendidos, a taxa de entrega calculada na sacola e a regra opcional de entrega grátis.
             </p>
           </div>
           {editingId && (
@@ -124,7 +217,7 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Valor do Frete (R$) *</label>
+            <label>Taxa de Entrega (R$) *</label>
             <input
               type="number"
               step="0.01"
@@ -136,7 +229,7 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Frete Grátis a partir de (R$)</label>
+            <label>Entrega Grátis a partir de (R$)</label>
             <input
               type="number"
               step="0.01"
@@ -183,6 +276,7 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
         </div>
       </form>
 
+      {/* Tabela de Bairros */}
       <div className="card">
         <h2 style={{ marginBottom: 14 }}>Bairros Cadastrados</h2>
         <div className="table-wrap">
@@ -190,8 +284,8 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
             <thead>
               <tr>
                 <th>Bairro / Cidade</th>
-                <th>Frete</th>
-                <th>Frete Grátis</th>
+                <th>Taxa de Entrega</th>
+                <th>Entrega Grátis</th>
                 <th>Prazo</th>
                 <th>Status</th>
                 <th>Ações</th>

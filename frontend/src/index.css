@@ -360,19 +360,18 @@ a {
 }
 
 .store-header-body {
-  padding: 0 22px 18px;
+  padding: 16px 22px 18px;
   display: flex;
   justify-content: space-between;
-  align-items: flex-end;
+  align-items: center;
   gap: 16px;
   flex-wrap: wrap;
 }
 
 .store-identity {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 16px;
-  margin-top: -28px;
 }
 
 .store-avatar {
@@ -386,6 +385,9 @@ a {
   place-items: center;
   font-size: 2rem;
   flex-shrink: 0;
+  margin-top: -42px;
+  position: relative;
+  z-index: 2;
 }
 
 .store-meta-row {
@@ -1211,13 +1213,14 @@ th {
   }
 
   .store-header-body {
-    padding: 0 14px 14px;
+    padding: 14px 14px 16px;
   }
 
   .store-avatar {
     width: 58px;
     height: 58px;
     font-size: 1.6rem;
+    margin-top: -32px;
   }
 
   .neighborhood-quick-picker {

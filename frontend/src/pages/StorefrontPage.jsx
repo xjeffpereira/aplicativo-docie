@@ -297,7 +297,7 @@ export function StorefrontPage({
               🛵 {selectedArea.estimated_minutes}–{selectedArea.estimated_minutes + 10} min •{' '}
               {Number(selectedArea.delivery_fee) === 0
                 ? 'Entrega Grátis'
-                : `Frete ${formatBRL(selectedArea.delivery_fee)}`}
+                : `Entrega ${formatBRL(selectedArea.delivery_fee)}`}
             </span>
           )}
         </div>
@@ -317,7 +317,7 @@ export function StorefrontPage({
                   <>
                     <span>•</span>
                     <span className="badge badge-green">
-                      Frete grátis acima de {formatBRL(freeMin)}
+                      Entrega grátis acima de {formatBRL(freeMin)}
                     </span>
                   </>
                 )}
@@ -597,15 +597,15 @@ export function StorefrontPage({
             </div>
           ) : (
             <div>
-              {/* Barra de Progresso de Frete Grátis (Melhoria Dociê) */}
+              {/* Barra de Progresso de Entrega Grátis */}
               {freeMin !== null && (
                 <div className="shipping-progress">
                   {remainingForFreeShipping === 0 ? (
-                    <strong>🎉 Você ganhou Frete Grátis em {selectedArea.neighborhood}!</strong>
+                    <strong>🎉 Você ganhou Entrega Grátis em {selectedArea.neighborhood}!</strong>
                   ) : (
                     <span>
                       Faltam <strong>{formatBRL(remainingForFreeShipping)}</strong> para{' '}
-                      <strong>Frete Grátis</strong> em {selectedArea.neighborhood}
+                      <strong>Entrega Grátis</strong> em {selectedArea.neighborhood}
                     </span>
                   )}
                   <div className="shipping-progress-track">
