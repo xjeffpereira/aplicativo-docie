@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { api, getAdminToken, setAdminToken } from '../api/client.js';
 import { CouponsTab } from '../components/admin/CouponsTab.jsx';
 import { MenuTab } from '../components/admin/MenuTab.jsx';
@@ -6,7 +6,7 @@ import { OrdersTab } from '../components/admin/OrdersTab.jsx';
 import { ServiceAreasTab } from '../components/admin/ServiceAreasTab.jsx';
 import { StockTab } from '../components/admin/StockTab.jsx';
 import { SuggestionsTab } from '../components/admin/SuggestionsTab.jsx';
-import { formatBRL } from '../utils/format.js';
+import { ACTIVE_ORDER_STATUSES, formatBRL } from '../utils/format.js';
 
 export function AdminPage({ showToast, onAuthChange }) {
   const [token, setToken] = useState(getAdminToken);
