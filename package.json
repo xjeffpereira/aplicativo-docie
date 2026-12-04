@@ -1,0 +1,16 @@
+{
+  "name": "docie-gestao-pedidos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aplicativo web de gestão de pedidos, controle de estoque com busca automática de preços na rede, sugestões de preço do cardápio, área de atendimento por bairro e cupons.",
+  "scripts": {
+    "db:up": "docker compose up -d postgres",
+    "db:down": "docker compose down",
+    "migrate": "pnpm --filter ./backend migrate",
+    "seed": "pnpm --filter ./backend seed",
+    "dev:backend": "pnpm --filter ./backend dev",
+    "dev:frontend": "pnpm --filter ./frontend dev",
+    "build": "pnpm --filter ./frontend build",
+    "test": "pnpm --filter ./backend test"
+  }
+}
