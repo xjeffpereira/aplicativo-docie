@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import QRCode from 'qrcode';
 import { verifyPassword, signToken } from '../services/authService.js';
 import { validateAndCalculateCoupon } from '../services/couponService.js';
 import { createOrder, quoteOrder } from '../services/orderService.js';
+import { generatePixCharge, getStorePixSettings } from '../services/pixService.js';
 
 export function createPublicRouter(db) {
   const router = Router();
@@ -107,10 +109,28 @@ export function createPublicRouter(db) {
     }
   });
 
-  // Quote cart totals (subtotal + delivery fee - coupon discount)
+  // Quote cart totals (subtotal + delivery fee - coupon discount) + live PIX preview when PIX selected
   router.post('/orders/quote', async (req, res, next) => {
     try {
-      const quote = await quoteOrder(db, req.body || {});
+      const body = req.body || {};
+      const quote = await quoteOrder(db, body);
+
+      let pix = null;
+      if (body.paymentMethod === 'PIX' && quote.total > 0) {
+        const settings = await getStorePixSettings(db);
+        if (settings?.pix_enabled && settings?.pix_key) {
+          pix = await generatePixCharge({
+            pixKey: settings.pix_key,
+            keyType: settings.pix_key_type,
+            merchantName: settings.pix_merchant_name || settings.store_name,
+            merchantCity: settings.pix_merchant_city,
+            amount: quote.total,
+            txid: 'SACOLA',
+            description: 'Pedido Docie',
+          });
+        }
+      }
+
       res.json({
         subtotal: quote.subtotal,
         deliveryFee: quote.deliveryFee,
@@ -122,6 +142,7 @@ export function createPublicRouter(db) {
           : null,
         total: quote.total,
         serviceArea: quote.serviceArea,
+        pix,
       });
     } catch (err) {
       next(err);
@@ -158,7 +179,26 @@ export function createPublicRouter(db) {
         `SELECT * FROM order_items WHERE order_id = $1 ORDER BY id`,
         [order.id]
       );
-      res.json({ order: { ...order, items } });
+
+      let pix = null;
+      if (order.payment_method === 'PIX' && order.pix_payload) {
+        const settings = await getStorePixSettings(db);
+        const qrCodeDataUrl = await QRCode.toDataURL(order.pix_payload, {
+          width: 260,
+          margin: 2,
+          errorCorrectionLevel: 'M',
+        });
+        pix = {
+          payload: order.pix_payload,
+          qrCodeDataUrl,
+          txid: order.pix_txid,
+          pixKey: settings.pix_key,
+          merchantName: settings.pix_merchant_name,
+          amount: Number(order.total),
+        };
+      }
+
+      res.json({ order: { ...order, items, pix } });
     } catch (err) {
       next(err);
     }

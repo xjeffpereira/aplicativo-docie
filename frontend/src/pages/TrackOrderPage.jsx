@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client.js';
+import { PixPaymentCard } from '../components/PixPaymentCard.jsx';
 import { formatBRL, formatDateTime, ORDER_STATUS_META } from '../utils/format.js';
 
 export function TrackOrderPage({ initialOrderCode = '' }) {
@@ -128,6 +129,13 @@ export function TrackOrderPage({ initialOrderCode = '' }) {
                 <span>{formatBRL(order.total)}</span>
               </div>
             </div>
+
+            {order.pix && order.status === 'PENDENTE' && (
+              <PixPaymentCard
+                pix={order.pix}
+                title={`Pagamento PIX — Pedido ${order.order_code}`}
+              />
+            )}
           </div>
         )}
       </div>

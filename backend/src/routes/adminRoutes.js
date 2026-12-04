@@ -7,6 +7,7 @@ import { withTransaction } from '../db/pool.js';
 import { requireAdmin } from '../middleware/authMiddleware.js';
 import { roundCurrency } from '../services/couponService.js';
 import { updateOrderStatus } from '../services/orderService.js';
+import { generatePixCharge, getStorePixSettings } from '../services/pixService.js';
 import {
   checkAndSaveStockItemPrice,
   normalizeMarketplaces,
@@ -1090,6 +1091,111 @@ export function createAdminRouter(db, options = {}) {
       res.json({ deleted: true });
     } catch (err) {
       next(err);
+    }
+  });
+
+  // --- PIX / STORE PAYMENT SETTINGS ---
+  router.get('/settings/pix', async (_req, res, next) => {
+    try {
+      const settings = await getStorePixSettings(db);
+      let preview = null;
+      if (settings.pix_enabled && settings.pix_key) {
+        preview = await generatePixCharge({
+          pixKey: settings.pix_key,
+          keyType: settings.pix_key_type,
+          merchantName: settings.pix_merchant_name,
+          merchantCity: settings.pix_merchant_city,
+          amount: 25.0,
+          txid: 'TESTE01',
+          description: 'Teste PIX Docie',
+        });
+      }
+      res.json({ settings, preview });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/settings/pix', async (req, res, next) => {
+    try {
+      const {
+        storeName = 'Dociê Confeitaria',
+        pixEnabled = true,
+        pixKeyType = 'EMAIL',
+        pixKey = '',
+        pixMerchantName = 'DOCIE CONFEITARIA',
+        pixMerchantCity = 'SAO PAULO',
+      } = req.body || {};
+
+      if (pixEnabled && !String(pixKey).trim()) {
+        return res.status(400).json({ error: 'Informe a chave PIX para ativar a geração automática.' });
+      }
+
+      const { rows } = await db.query(
+        `INSERT INTO store_settings (
+          id, store_name, pix_enabled, pix_key_type, pix_key, pix_merchant_name, pix_merchant_city, updated_at
+        ) VALUES (1, $1, $2, $3, $4, $5, $6, NOW())
+        ON CONFLICT (id) DO UPDATE SET
+          store_name = EXCLUDED.store_name,
+          pix_enabled = EXCLUDED.pix_enabled,
+          pix_key_type = EXCLUDED.pix_key_type,
+          pix_key = EXCLUDED.pix_key,
+          pix_merchant_name = EXCLUDED.pix_merchant_name,
+          pix_merchant_city = EXCLUDED.pix_merchant_city,
+          updated_at = NOW()
+        RETURNING *`,
+        [
+          String(storeName).trim() || 'Dociê Confeitaria',
+          Boolean(pixEnabled),
+          String(pixKeyType).toUpperCase(),
+          String(pixKey).trim(),
+          String(pixMerchantName).trim().slice(0, 25) || 'DOCIE CONFEITARIA',
+          String(pixMerchantCity).trim().slice(0, 15) || 'SAO PAULO',
+        ]
+      );
+
+      const settings = rows[0];
+      let preview = null;
+      if (settings.pix_enabled && settings.pix_key) {
+        preview = await generatePixCharge({
+          pixKey: settings.pix_key,
+          keyType: settings.pix_key_type,
+          merchantName: settings.pix_merchant_name,
+          merchantCity: settings.pix_merchant_city,
+          amount: 25.0,
+          txid: 'TESTE01',
+          description: 'Teste PIX Docie',
+        });
+      }
+
+      res.json({ settings, preview });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/settings/pix/preview', async (req, res, next) => {
+    try {
+      const {
+        pixKey,
+        pixKeyType = 'EMAIL',
+        pixMerchantName = 'DOCIE CONFEITARIA',
+        pixMerchantCity = 'SAO PAULO',
+        amount = 25.0,
+      } = req.body || {};
+
+      const preview = await generatePixCharge({
+        pixKey,
+        keyType: pixKeyType,
+        merchantName: pixMerchantName,
+        merchantCity: pixMerchantCity,
+        amount: Number(amount) || 25.0,
+        txid: 'PREVIA01',
+        description: 'Previa PIX',
+      });
+      res.json({ preview });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
     }
   });
 

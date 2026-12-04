@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.js';
+import { PixPaymentCard } from '../components/PixPaymentCard.jsx';
 import { formatBRL } from '../utils/format.js';
 
 function getCategoryVisual(category = '') {
@@ -55,6 +56,7 @@ export function StorefrontPage({
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [createdOrder, setCreatedOrder] = useState(null);
+  const [pixCheckoutModalOrder, setPixCheckoutModalOrder] = useState(null);
 
   const chipsRef = useRef(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -166,6 +168,7 @@ export function StorefrontPage({
           items: cart.map((c) => ({ menuItemId: c.id, quantity: c.quantity })),
           serviceAreaId: selectedAreaId ? Number(selectedAreaId) : null,
           couponCode: appliedCouponCode || undefined,
+          paymentMethod,
         });
         if (!cancelled) {
           setQuote(res);
@@ -184,7 +187,7 @@ export function StorefrontPage({
     return () => {
       cancelled = true;
     };
-  }, [cart, selectedAreaId, appliedCouponCode]);
+  }, [cart, selectedAreaId, appliedCouponCode, paymentMethod]);
 
   function addToCart(product, qty = 1) {
     if (!product.available) return;
@@ -256,6 +259,9 @@ export function StorefrontPage({
         items: cart.map((c) => ({ menuItemId: c.id, quantity: c.quantity })),
       });
       setCreatedOrder(order);
+      if (order.pix) {
+        setPixCheckoutModalOrder(order);
+      }
       setCart([]);
       setAppliedCouponCode('');
       setCouponInput('');
@@ -363,6 +369,13 @@ export function StorefrontPage({
               Fechar
             </button>
           </div>
+          {createdOrder.pix && (
+            <PixPaymentCard
+              pix={createdOrder.pix}
+              title={`Pagamento PIX — Pedido ${createdOrder.order_code}`}
+              showToast={showToast}
+            />
+          )}
         </div>
       )}
 
@@ -808,6 +821,15 @@ export function StorefrontPage({
                       </button>
                     ))}
                   </div>
+                  {paymentMethod === 'PIX' && quote?.pix && (
+                    <PixPaymentCard
+                      pix={quote.pix}
+                      compact
+                      showKey={false}
+                      title="PIX da Sacola (Atualizado Automaticamente)"
+                      showToast={showToast}
+                    />
+                  )}
                 </div>
 
                 <div className="field">
@@ -915,6 +937,45 @@ export function StorefrontPage({
                 }}
               >
                 Adicionar • {formatBRL(Number(selectedProduct.sale_price) * modalQty)}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Pagamento PIX na Finalização do Pedido */}
+      {pixCheckoutModalOrder?.pix && (
+        <div className="modal-backdrop" onClick={() => setPixCheckoutModalOrder(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="flex-between" style={{ marginBottom: 8 }}>
+              <div>
+                <span className="badge badge-green">✓ Pedido Confirmado</span>
+                <h2 style={{ marginTop: 6 }}>Pedido {pixCheckoutModalOrder.order_code}</h2>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setPixCheckoutModalOrder(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <p className="muted">
+              Conclua o pagamento via PIX abaixo para agilizar o preparo da sua entrega em{' '}
+              <strong>{pixCheckoutModalOrder.neighborhood_snapshot}</strong>.
+            </p>
+            <PixPaymentCard
+              pix={pixCheckoutModalOrder.pix}
+              title={`PIX Oficial — Pedido ${pixCheckoutModalOrder.order_code}`}
+              showToast={showToast}
+            />
+            <div style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setPixCheckoutModalOrder(null)}
+              >
+                Concluir
               </button>
             </div>
           </div>

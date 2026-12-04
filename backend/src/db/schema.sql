@@ -138,6 +138,8 @@ CREATE TABLE IF NOT EXISTS orders (
   address_number VARCHAR(30) NOT NULL,
   address_complement VARCHAR(120),
   payment_method VARCHAR(40) NOT NULL DEFAULT 'PIX',
+  pix_payload TEXT,
+  pix_txid VARCHAR(35),
   notes TEXT,
   coupon_id INTEGER REFERENCES coupons(id) ON DELETE SET NULL,
   coupon_code_snapshot VARCHAR(40),
@@ -168,3 +170,18 @@ CREATE INDEX IF NOT EXISTS idx_stock_quotes_item ON stock_price_quotes(stock_ite
 
 ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS network_marketplaces VARCHAR(120) NOT NULL DEFAULT 'mercadolivre,shopee,amazon';
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS prepared_quantity INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS pix_payload TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS pix_txid VARCHAR(35);
+
+CREATE TABLE IF NOT EXISTS store_settings (
+  id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  store_name VARCHAR(120) NOT NULL DEFAULT 'Dociê Confeitaria',
+  pix_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  pix_key_type VARCHAR(20) NOT NULL DEFAULT 'EMAIL' CHECK (pix_key_type IN ('CPF', 'CNPJ', 'EMAIL', 'TELEFONE', 'ALEATORIA')),
+  pix_key VARCHAR(160) NOT NULL DEFAULT 'pix@docie.com.br',
+  pix_merchant_name VARCHAR(25) NOT NULL DEFAULT 'DOCIE CONFEITARIA',
+  pix_merchant_city VARCHAR(15) NOT NULL DEFAULT 'SAO PAULO',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO store_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;

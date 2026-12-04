@@ -3,6 +3,7 @@ import { api, getAdminToken, setAdminToken } from '../api/client.js';
 import { CouponsTab } from '../components/admin/CouponsTab.jsx';
 import { MenuTab } from '../components/admin/MenuTab.jsx';
 import { OrdersTab } from '../components/admin/OrdersTab.jsx';
+import { PixSettingsTab } from '../components/admin/PixSettingsTab.jsx';
 import { ServiceAreasTab } from '../components/admin/ServiceAreasTab.jsx';
 import { StockTab } from '../components/admin/StockTab.jsx';
 import { SuggestionsTab } from '../components/admin/SuggestionsTab.jsx';
@@ -184,6 +185,13 @@ export function AdminPage({ showToast, onAuthChange }) {
       count: coupons.length,
       alert: false,
     },
+    {
+      id: 'pix',
+      icon: '⚡',
+      label: 'Chave PIX',
+      count: 'Auto',
+      alert: false,
+    },
   ];
 
   return (
@@ -293,6 +301,7 @@ export function AdminPage({ showToast, onAuthChange }) {
             {tab === 'coupons' && (
               <CouponsTab coupons={coupons} onReload={loadAllAdminData} showToast={showToast} />
             )}
+            {tab === 'pix' && <PixSettingsTab showToast={showToast} />}
           </>
         )}
       </main>

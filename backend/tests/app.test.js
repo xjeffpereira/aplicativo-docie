@@ -9,6 +9,12 @@ import { createApp } from '../src/app.js';
 import { hashPassword, signToken, verifyPassword, verifyToken } from '../src/services/authService.js';
 import { validateAndCalculateCoupon } from '../src/services/couponService.js';
 import {
+  computeCrc16,
+  generatePixCharge,
+  generatePixPayload,
+  normalizePixKey,
+} from '../src/services/pixService.js';
+import {
   lookupNetworkPrice,
   parsePriceFromHtml,
   searchMarketplacesByPrompt,
@@ -543,4 +549,39 @@ test('HTTP API: uploads menu image and serves it via /api/uploads', async () => 
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpUploadsDir, { recursive: true, force: true });
   }
+});
+
+test('PIX BR Code generator builds valid EMV payload, CRC16, and QR Code PNG', async () => {
+  assert.equal(normalizePixKey('(11) 98765-4321', 'TELEFONE'), '+5511987654321');
+  assert.equal(normalizePixKey('123.456.789-00', 'CPF'), '12345678900');
+
+  const payload = generatePixPayload({
+    pixKey: 'pix@docie.com.br',
+    keyType: 'EMAIL',
+    merchantName: 'Dociê Confeitaria',
+    merchantCity: 'São Paulo',
+    amount: 62.5,
+    txid: 'DOC-A1B2C3',
+    description: 'Pedido DOC-A1B2C3',
+  });
+
+  assert.ok(payload.startsWith('000201'));
+  assert.ok(payload.includes('br.gov.bcb.pix'));
+  assert.ok(payload.includes('5303986'));
+  assert.ok(payload.includes('540562.50'));
+  assert.ok(payload.includes('DOCA1B2C3'));
+
+  const payloadWithoutCrc = payload.slice(0, -4);
+  const crc = payload.slice(-4);
+  assert.equal(crc, computeCrc16(payloadWithoutCrc));
+
+  const charge = await generatePixCharge({
+    pixKey: 'pix@docie.com.br',
+    keyType: 'EMAIL',
+    merchantName: 'Dociê Confeitaria',
+    merchantCity: 'São Paulo',
+    amount: 62.5,
+    txid: 'DOC-A1B2C3',
+  });
+  assert.ok(charge.qrCodeDataUrl.startsWith('data:image/png;base64,'));
 });

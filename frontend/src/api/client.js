@@ -136,4 +136,10 @@ export const api = {
   updateCoupon: (id, payload) =>
     request(`/admin/coupons/${id}`, { method: 'PUT', auth: true, body: payload }),
   deleteCoupon: (id) => request(`/admin/coupons/${id}`, { method: 'DELETE', auth: true }),
+
+  getPixSettings: () => request('/admin/settings/pix', { auth: true }),
+  updatePixSettings: (payload) =>
+    request('/admin/settings/pix', { method: 'PUT', auth: true, body: payload }),
+  previewPix: (payload) =>
+    request('/admin/settings/pix/preview', { method: 'POST', auth: true, body: payload }),
 };

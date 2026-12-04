@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { withTransaction } from '../db/pool.js';
 import { roundCurrency, validateAndCalculateCoupon } from './couponService.js';
+import { generatePixCharge, getStorePixSettings } from './pixService.js';
 
 export const ORDER_STATUSES = [
   'PENDENTE',
@@ -230,13 +231,30 @@ export async function createOrder(db, payload) {
     }
 
     const orderCode = generateOrderCode();
+
+    let pixCharge = null;
+    if (paymentMethod === 'PIX') {
+      const settings = await getStorePixSettings(client);
+      if (settings?.pix_enabled && settings?.pix_key) {
+        pixCharge = await generatePixCharge({
+          pixKey: settings.pix_key,
+          keyType: settings.pix_key_type,
+          merchantName: settings.pix_merchant_name || settings.store_name,
+          merchantCity: settings.pix_merchant_city,
+          amount: quote.total,
+          txid: orderCode,
+          description: `Pedido ${orderCode}`,
+        });
+      }
+    }
+
     const { rows: orderRows } = await client.query(
       `INSERT INTO orders (
         order_code, customer_name, customer_phone, service_area_id,
         neighborhood_snapshot, address_street, address_number, address_complement,
-        payment_method, notes, coupon_id, coupon_code_snapshot,
+        payment_method, pix_payload, pix_txid, notes, coupon_id, coupon_code_snapshot,
         subtotal, delivery_fee, discount_amount, total, status, stock_deducted
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'PENDENTE',TRUE)
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'PENDENTE',TRUE)
       RETURNING *`,
       [
         orderCode,
@@ -248,6 +266,8 @@ export async function createOrder(db, payload) {
         addressNumber.trim(),
         addressComplement?.trim() || null,
         paymentMethod,
+        pixCharge?.payload || null,
+        pixCharge?.txid || null,
         notes?.trim() || null,
         quote.coupon ? quote.coupon.id : null,
         quote.coupon ? quote.coupon.code : null,
@@ -292,6 +312,7 @@ export async function createOrder(db, payload) {
       ...order,
       items: insertedItems,
       estimatedMinutes: quote.serviceArea.estimated_minutes,
+      pix: pixCharge,
     };
   });
 }
