@@ -59,7 +59,7 @@ export function createPublicRouter(db) {
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
       const { rows } = await db.query(
-        `SELECT id, name, category, description, sale_price, image_url, available, featured
+        `SELECT id, name, category, description, sale_price, prepared_quantity, image_url, available, featured
          FROM menu_items
          ${whereClause}
          ORDER BY featured DESC, available DESC, category ASC, name ASC`,

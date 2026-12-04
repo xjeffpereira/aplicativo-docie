@@ -8,7 +8,11 @@ import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { hashPassword, signToken, verifyPassword, verifyToken } from '../src/services/authService.js';
 import { validateAndCalculateCoupon } from '../src/services/couponService.js';
-import { lookupNetworkPrice, parsePriceFromHtml } from '../src/services/priceSearchService.js';
+import {
+  lookupNetworkPrice,
+  parsePriceFromHtml,
+  searchMarketplacesByPrompt,
+} from '../src/services/priceSearchService.js';
 import { calculateSuggestedPrice } from '../src/services/pricingSuggestionService.js';
 
 /**
@@ -296,7 +300,12 @@ test('Network price lookup detects Mercado Livre promotion', async () => {
   });
 
   const quote = await lookupNetworkPrice(
-    { name: 'Chocolate 50%', network_search_query: 'chocolate meio amargo 1kg', unit_cost: 48.9 },
+    {
+      name: 'Chocolate 50%',
+      network_search_query: 'chocolate meio amargo 1kg',
+      network_marketplaces: 'mercadolivre',
+      unit_cost: 48.9,
+    },
     mockFetcher
   );
 
@@ -305,6 +314,81 @@ test('Network price lookup detects Mercado Livre promotion', async () => {
   assert.equal(quote.originalPrice, 52);
   assert.equal(quote.isPromotion, true);
   assert.ok(quote.discountPct > 25);
+});
+
+test('Multi-marketplace prompt search compares Mercado Livre, Shopee, and Amazon', async () => {
+  const mockFetcher = async (url) => {
+    if (url.includes('mercadolibre.com')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            results: [
+              { title: 'Chocolate 1kg ML', price: 46.9, original_price: 54.0, permalink: 'https://ml/1' },
+            ],
+          };
+        },
+      };
+    }
+    if (url.includes('shopee.com.br')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            items: [
+              {
+                item_basic: {
+                  name: 'Chocolate 1kg Shopee Promo',
+                  price: 3990000,
+                  price_before_discount: 4990000,
+                  shopid: 123,
+                  itemid: 456,
+                },
+              },
+            ],
+          };
+        },
+      };
+    }
+    if (url.includes('amazon.com.br')) {
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return `
+            <div>
+              <h2><span>Chocolate Meio Amargo 1kg Amazon</span></h2>
+              <a href="/dp/B0TEST1234">link</a>
+              <span class="a-price-whole">44</span><span class="a-price-fraction">50</span>
+              <span class="a-text-price">R$ 52,00</span>
+            </div>
+          `;
+        },
+      };
+    }
+    return { ok: false, status: 404, async text() { return ''; } };
+  };
+
+  const outcome = await searchMarketplacesByPrompt(
+    {
+      prompt: 'chocolate meio amargo 1kg',
+      marketplaces: ['mercadolivre', 'shopee', 'amazon'],
+      unitCost: 50,
+    },
+    mockFetcher
+  );
+
+  assert.equal(outcome.results.length, 3);
+  assert.equal(outcome.results.every((r) => r.success), true);
+  assert.equal(outcome.bestQuote.provider, 'Shopee');
+  assert.equal(outcome.bestQuote.foundPrice, 39.9);
+  assert.equal(outcome.bestQuote.isPromotion, true);
+
+  const amazonRes = outcome.results.find((r) => r.marketplace === 'amazon');
+  assert.equal(amazonRes.foundPrice, 44.5);
+  assert.equal(amazonRes.originalPrice, 52);
 });
 
 test('Coupons: validates active, min order, and expired coupons', async () => {

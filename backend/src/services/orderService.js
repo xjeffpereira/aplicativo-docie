@@ -145,6 +145,16 @@ async function adjustStockForOrder(client, orderId, orderItems, direction = 'DED
 
   for (const item of orderItems) {
     if (!item.menu_item_id) continue;
+
+    // Update prepared ready-to-sell quantity on the menu item
+    const preparedDelta = Number(item.quantity) * factor;
+    await client.query(
+      `UPDATE menu_items
+       SET prepared_quantity = GREATEST(0, prepared_quantity + $1), updated_at = NOW()
+       WHERE id = $2`,
+      [preparedDelta, item.menu_item_id]
+    );
+
     const { rows: ingredients } = await client.query(
       `SELECT mii.stock_item_id, mii.quantity_required, si.unit_cost
        FROM menu_item_ingredients mii

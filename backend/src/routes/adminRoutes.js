@@ -9,7 +9,9 @@ import { roundCurrency } from '../services/couponService.js';
 import { updateOrderStatus } from '../services/orderService.js';
 import {
   checkAndSaveStockItemPrice,
+  normalizeMarketplaces,
   runBatchNetworkPriceCheck,
+  searchMarketplacesByPrompt,
 } from '../services/priceSearchService.js';
 import {
   calculateMenuItemCost,
@@ -192,6 +194,7 @@ export function createAdminRouter(db, options = {}) {
         referenceCost,
         networkSearchQuery,
         networkSourceUrl,
+        networkMarketplaces,
         autoSearchEnabled = true,
       } = req.body || {};
 
@@ -204,12 +207,13 @@ export function createAdminRouter(db, options = {}) {
         referenceCost !== undefined && referenceCost !== null && referenceCost !== ''
           ? roundCurrency(referenceCost)
           : cleanUnitCost;
+      const marketplacesCsv = normalizeMarketplaces(networkMarketplaces).join(',');
 
       const { rows } = await db.query(
         `INSERT INTO stock_items (
           name, sku, category, unit, quantity, min_quantity, unit_cost,
-          reference_cost, network_search_query, network_source_url, auto_search_enabled
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+          reference_cost, network_search_query, network_source_url, network_marketplaces, auto_search_enabled
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
         RETURNING *`,
         [
           name.trim(),
@@ -222,6 +226,7 @@ export function createAdminRouter(db, options = {}) {
           cleanRefCost,
           networkSearchQuery?.trim() || name.trim(),
           networkSourceUrl?.trim() || null,
+          marketplacesCsv,
           Boolean(autoSearchEnabled),
         ]
       );
@@ -260,11 +265,13 @@ export function createAdminRouter(db, options = {}) {
         referenceCost = existing.reference_cost,
         networkSearchQuery = existing.network_search_query,
         networkSourceUrl = existing.network_source_url,
+        networkMarketplaces = existing.network_marketplaces,
         autoSearchEnabled = existing.auto_search_enabled,
       } = req.body || {};
 
       const previousCost = Number(existing.unit_cost);
       const nextCost = roundCurrency(unitCost);
+      const marketplacesCsv = normalizeMarketplaces(networkMarketplaces).join(',');
 
       const { rows: updated } = await db.query(
         `UPDATE stock_items
@@ -278,9 +285,10 @@ export function createAdminRouter(db, options = {}) {
              reference_cost = $8,
              network_search_query = $9,
              network_source_url = $10,
-             auto_search_enabled = $11,
+             network_marketplaces = $11,
+             auto_search_enabled = $12,
              updated_at = NOW()
-         WHERE id = $12
+         WHERE id = $13
          RETURNING *`,
         [
           name.trim(),
@@ -293,6 +301,7 @@ export function createAdminRouter(db, options = {}) {
           referenceCost !== null && referenceCost !== '' ? roundCurrency(referenceCost) : null,
           networkSearchQuery?.trim() || null,
           networkSourceUrl?.trim() || null,
+          marketplacesCsv,
           Boolean(autoSearchEnabled),
           id,
         ]
@@ -381,15 +390,37 @@ export function createAdminRouter(db, options = {}) {
     }
   });
 
-  // Trigger network price lookup for one item
-  router.post('/stock/:id/check-price', async (req, res, next) => {
+  // Ad-hoc prompt search across Mercado Livre, Shopee, and Amazon
+  router.post('/stock/search-prompt', async (req, res) => {
+    try {
+      const { prompt, marketplaces, referenceCost = 0, unitCost = 0 } = req.body || {};
+      const outcome = await searchMarketplacesByPrompt(
+        { prompt, marketplaces, referenceCost, unitCost },
+        fetcher
+      );
+      res.json(outcome);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Trigger network price lookup for one item (supports custom prompt & marketplaces)
+  router.post('/stock/:id/check-price', async (req, res) => {
     try {
       const id = Number(req.params.id);
-      const { applyToCost = false } = req.body || {};
-      const result = await checkAndSaveStockItemPrice(db, id, { applyToCost }, fetcher);
+      const { applyToCost = false, prompt, marketplaces } = req.body || {};
+      const result = await checkAndSaveStockItemPrice(
+        db,
+        id,
+        { applyToCost, prompt, marketplaces },
+        fetcher
+      );
       res.json(result);
     } catch (err) {
-      res.status(422).json({ error: err.message });
+      res.status(422).json({
+        error: err.message,
+        marketplaceResults: err.marketplaceResults || [],
+      });
     }
   });
 
@@ -515,6 +546,7 @@ export function createAdminRouter(db, options = {}) {
         description,
         salePrice,
         targetMarginPct = 60,
+        preparedQuantity = 0,
         imageUrl,
         available = true,
         featured = false,
@@ -527,8 +559,8 @@ export function createAdminRouter(db, options = {}) {
 
       const created = await withTransaction(db, async (client) => {
         const { rows } = await client.query(
-          `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, image_url, available, featured)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+          `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, prepared_quantity, image_url, available, featured)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
            RETURNING *`,
           [
             name.trim(),
@@ -536,6 +568,7 @@ export function createAdminRouter(db, options = {}) {
             description?.trim() || null,
             roundCurrency(salePrice),
             Number(targetMarginPct),
+            Math.max(0, Math.round(Number(preparedQuantity) || 0)),
             imageUrl?.trim() || null,
             Boolean(available),
             Boolean(featured),
@@ -577,6 +610,7 @@ export function createAdminRouter(db, options = {}) {
         description = existing.description,
         salePrice = existing.sale_price,
         targetMarginPct = existing.target_margin_pct,
+        preparedQuantity = existing.prepared_quantity,
         imageUrl = existing.image_url,
         available = existing.available,
         featured = existing.featured,
@@ -591,11 +625,12 @@ export function createAdminRouter(db, options = {}) {
                description = $3,
                sale_price = $4,
                target_margin_pct = $5,
-               image_url = $6,
-               available = $7,
-               featured = $8,
+               prepared_quantity = $6,
+               image_url = $7,
+               available = $8,
+               featured = $9,
                updated_at = NOW()
-           WHERE id = $9
+           WHERE id = $10
            RETURNING *`,
           [
             name.trim(),
@@ -603,6 +638,7 @@ export function createAdminRouter(db, options = {}) {
             description?.trim() || null,
             roundCurrency(salePrice),
             Number(targetMarginPct),
+            Math.max(0, Math.round(Number(preparedQuantity) || 0)),
             imageUrl?.trim() || null,
             Boolean(available),
             Boolean(featured),
@@ -627,6 +663,42 @@ export function createAdminRouter(db, options = {}) {
 
       const cost = await calculateMenuItemCost(db, updated.id);
       res.json({ item: { ...updated, calculatedCost: cost } });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Quick update for ready/prepared quantity on a menu item
+  router.patch('/menu/:id/prepared-quantity', async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      const { preparedQuantity, delta } = req.body || {};
+
+      let rows;
+      if (delta !== undefined) {
+        const cleanDelta = Math.round(Number(delta) || 0);
+        ({ rows } = await db.query(
+          `UPDATE menu_items
+           SET prepared_quantity = GREATEST(0, prepared_quantity + $1), updated_at = NOW()
+           WHERE id = $2
+           RETURNING *`,
+          [cleanDelta, id]
+        ));
+      } else {
+        const qty = Math.max(0, Math.round(Number(preparedQuantity) || 0));
+        ({ rows } = await db.query(
+          `UPDATE menu_items
+           SET prepared_quantity = $1, updated_at = NOW()
+           WHERE id = $2
+           RETURNING *`,
+          [qty, id]
+        ));
+      }
+
+      if (rows.length === 0) {
+        return res.status(404).json({ error: 'Produto do cardápio não encontrado.' });
+      }
+      res.json({ item: rows[0] });
     } catch (err) {
       next(err);
     }

@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS stock_items (
   reference_cost NUMERIC(12, 2),
   network_search_query VARCHAR(255),
   network_source_url TEXT,
+  network_marketplaces VARCHAR(120) NOT NULL DEFAULT 'mercadolivre,shopee,amazon',
   auto_search_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   last_network_price NUMERIC(12, 2),
   last_network_original_price NUMERIC(12, 2),
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS menu_items (
   description TEXT,
   sale_price NUMERIC(12, 2) NOT NULL,
   target_margin_pct NUMERIC(5, 2) NOT NULL DEFAULT 60.00,
+  prepared_quantity INTEGER NOT NULL DEFAULT 0,
   image_url TEXT,
   available BOOLEAN NOT NULL DEFAULT TRUE,
   featured BOOLEAN NOT NULL DEFAULT FALSE,
@@ -163,3 +165,6 @@ CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_code ON orders(order_code);
 CREATE INDEX IF NOT EXISTS idx_price_suggestions_status ON price_suggestions(status);
 CREATE INDEX IF NOT EXISTS idx_stock_quotes_item ON stock_price_quotes(stock_item_id, checked_at DESC);
+
+ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS network_marketplaces VARCHAR(120) NOT NULL DEFAULT 'mercadolivre,shopee,amazon';
+ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS prepared_quantity INTEGER NOT NULL DEFAULT 0;

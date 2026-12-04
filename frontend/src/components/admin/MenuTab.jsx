@@ -8,6 +8,7 @@ const EMPTY_MENU_FORM = {
   description: '',
   salePrice: '',
   targetMarginPct: 60,
+  preparedQuantity: 0,
   imageUrl: '',
   available: true,
   featured: false,
@@ -65,6 +66,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
       description: item.description || '',
       salePrice: item.sale_price,
       targetMarginPct: item.target_margin_pct,
+      preparedQuantity: item.prepared_quantity ?? 0,
       imageUrl: item.image_url || '',
       available: item.available,
       featured: item.featured,
@@ -132,6 +134,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
         ...form,
         salePrice: Number(form.salePrice),
         targetMarginPct: Number(form.targetMarginPct),
+        preparedQuantity: Math.max(0, Math.round(Number(form.preparedQuantity) || 0)),
         ingredients: form.ingredients
           .filter((i) => i.stockItemId && Number(i.quantityRequired) > 0)
           .map((i) => ({
@@ -153,6 +156,15 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
       showToast(err.message, 'error');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function adjustPrepared(item, delta) {
+    try {
+      await api.updateMenuPreparedQuantity(item.id, { delta });
+      await onReload();
+    } catch (err) {
+      showToast(err.message, 'error');
     }
   }
 
@@ -236,6 +248,18 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
               className="input"
               value={form.targetMarginPct}
               onChange={(e) => setForm({ ...form, targetMarginPct: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>Itens Preparados (Prontos)</label>
+            <input
+              type="number"
+              step="1"
+              min="0"
+              className="input"
+              value={form.preparedQuantity}
+              onChange={(e) => setForm({ ...form, preparedQuantity: e.target.value })}
+              placeholder="0"
             />
           </div>
         </div>
@@ -429,6 +453,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
             <thead>
               <tr>
                 <th>Produto</th>
+                <th>Preparados</th>
                 <th>Ficha Técnica</th>
                 <th>Custo Calc.</th>
                 <th>Venda / Margem</th>
@@ -473,6 +498,40 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                             {item.available ? 'Disponível' : 'Pausado'}
                           </span>
                         </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <span
+                        className={`badge ${
+                          Number(item.prepared_quantity || 0) === 0
+                            ? 'badge-neutral'
+                            : Number(item.prepared_quantity) <= 3
+                            ? 'badge-amber'
+                            : 'badge-green'
+                        }`}
+                      >
+                        {Number(item.prepared_quantity || 0)} pronto(s)
+                      </span>
+                      <div className="qty-control" style={{ width: 'fit-content' }}>
+                        <button
+                          type="button"
+                          aria-label={`Diminuir preparados de ${item.name}`}
+                          onClick={() => adjustPrepared(item, -1)}
+                        >
+                          −
+                        </button>
+                        <span style={{ fontWeight: 700, minWidth: 20, textAlign: 'center' }}>
+                          {Number(item.prepared_quantity || 0)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Aumentar preparados de ${item.name}`}
+                          onClick={() => adjustPrepared(item, 1)}
+                        >
+                          +
+                        </button>
                       </div>
                     </div>
                   </td>

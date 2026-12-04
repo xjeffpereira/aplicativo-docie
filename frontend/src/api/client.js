@@ -86,8 +86,14 @@ export const api = {
   addStockMovement: (id, payload) =>
     request(`/admin/stock/${id}/movement`, { method: 'POST', auth: true, body: payload }),
   getStockQuotes: (id) => request(`/admin/stock/${id}/quotes`, { auth: true }),
-  checkStockNetworkPrice: (id, applyToCost = false) =>
-    request(`/admin/stock/${id}/check-price`, { method: 'POST', auth: true, body: { applyToCost } }),
+  searchStockByPrompt: (payload) =>
+    request('/admin/stock/search-prompt', { method: 'POST', auth: true, body: payload }),
+  checkStockNetworkPrice: (id, options = {}) =>
+    request(`/admin/stock/${id}/check-price`, {
+      method: 'POST',
+      auth: true,
+      body: typeof options === 'boolean' ? { applyToCost: options } : options,
+    }),
   checkAllStockNetworkPrices: (applyToCost = false) =>
     request('/admin/stock/check-all-prices', { method: 'POST', auth: true, body: { applyToCost } }),
   applyNetworkPriceToStock: (id) =>
@@ -99,6 +105,8 @@ export const api = {
   createMenuItem: (payload) => request('/admin/menu', { method: 'POST', auth: true, body: payload }),
   updateMenuItem: (id, payload) =>
     request(`/admin/menu/${id}`, { method: 'PUT', auth: true, body: payload }),
+  updateMenuPreparedQuantity: (id, payload) =>
+    request(`/admin/menu/${id}/prepared-quantity`, { method: 'PATCH', auth: true, body: payload }),
   deleteMenuItem: (id) => request(`/admin/menu/${id}`, { method: 'DELETE', auth: true }),
 
   getSuggestions: (status = 'PENDING') =>

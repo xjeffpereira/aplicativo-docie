@@ -194,10 +194,10 @@ export async function runSeed(db = defaultPool) {
 
     for (const m of menuSeed) {
       const { rows } = await db.query(
-        `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, available, featured)
-         VALUES ($1,$2,$3,$4,$5,TRUE,$6)
+        `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, prepared_quantity, available, featured)
+         VALUES ($1,$2,$3,$4,$5,$6,TRUE,$7)
          RETURNING id`,
-        [m.name, m.category, m.description, m.sale_price, m.target_margin_pct, m.featured]
+        [m.name, m.category, m.description, m.sale_price, m.target_margin_pct, m.prepared_quantity ?? 10, m.featured]
       );
       const menuId = rows[0].id;
       for (const ing of m.ingredients) {

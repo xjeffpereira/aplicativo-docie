@@ -512,7 +512,21 @@ export function StorefrontPage({
                           </div>
                           <div className="flex-gap">
                             <span className="product-price">{formatBRL(item.sale_price)}</span>
-                            {!item.available && <span className="badge badge-red">Esgotado</span>}
+                            {!item.available ? (
+                              <span className="badge badge-red">Esgotado</span>
+                            ) : Number(item.prepared_quantity || 0) > 0 ? (
+                              <span
+                                className={`badge ${
+                                  Number(item.prepared_quantity) <= 3 ? 'badge-amber' : 'badge-green'
+                                }`}
+                              >
+                                {Number(item.prepared_quantity) <= 3
+                                  ? `Últimas ${item.prepared_quantity} un.`
+                                  : `${item.prepared_quantity} prontos`}
+                              </span>
+                            ) : (
+                              <span className="badge badge-neutral">Sob encomenda</span>
+                            )}
                           </div>
                         </div>
 

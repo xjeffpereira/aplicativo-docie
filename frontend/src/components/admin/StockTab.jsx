@@ -2,6 +2,14 @@ import React, { useState } from 'react';
 import { api } from '../../api/client.js';
 import { formatBRL, formatDateTime } from '../../utils/format.js';
 
+const MARKETPLACES = [
+  { id: 'mercadolivre', label: 'Mercado Livre', badge: 'ML' },
+  { id: 'shopee', label: 'Shopee', badge: 'Shopee' },
+  { id: 'amazon', label: 'Amazon', badge: 'Amazon' },
+];
+
+const ALL_MARKETPLACE_IDS = MARKETPLACES.map((m) => m.id);
+
 const EMPTY_FORM = {
   name: '',
   sku: '',
@@ -13,8 +21,17 @@ const EMPTY_FORM = {
   referenceCost: '',
   networkSearchQuery: '',
   networkSourceUrl: '',
+  networkMarketplaces: [...ALL_MARKETPLACE_IDS],
   autoSearchEnabled: true,
 };
+
+function parseItemMarketplaces(raw) {
+  if (Array.isArray(raw) && raw.length > 0) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  }
+  return [...ALL_MARKETPLACE_IDS];
+}
 
 export function StockTab({ stockItems, onReload, showToast }) {
   const [form, setForm] = useState(EMPTY_FORM);
@@ -25,6 +42,22 @@ export function StockTab({ stockItems, onReload, showToast }) {
   const [checkingAll, setCheckingAll] = useState(false);
   const [quotesModalItem, setQuotesModalItem] = useState(null);
   const [quotesList, setQuotesList] = useState([]);
+
+  // Radar de Busca por Prompt (Mercado Livre, Shopee, Amazon)
+  const [radarPrompt, setRadarPrompt] = useState('');
+  const [radarMarketplaces, setRadarMarketplaces] = useState([...ALL_MARKETPLACE_IDS]);
+  const [radarStockId, setRadarStockId] = useState('');
+  const [radarSearching, setRadarSearching] = useState(false);
+  const [radarOutcome, setRadarOutcome] = useState(null);
+
+  function toggleMarketplace(list, setList, id) {
+    if (list.includes(id)) {
+      if (list.length === 1) return; // keep at least one selected
+      setList(list.filter((m) => m !== id));
+    } else {
+      setList([...list, id]);
+    }
+  }
 
   function startEdit(item) {
     setEditingId(item.id);
@@ -40,6 +73,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
       referenceCost: item.reference_cost ?? '',
       networkSearchQuery: item.network_search_query || '',
       networkSourceUrl: item.network_source_url || '',
+      networkMarketplaces: parseItemMarketplaces(item.network_marketplaces),
       autoSearchEnabled: item.auto_search_enabled,
     });
   }
@@ -48,6 +82,86 @@ export function StockTab({ stockItems, onReload, showToast }) {
     setEditingId(null);
     setFormOpen(false);
     setForm(EMPTY_FORM);
+  }
+
+  async function handleRadarSearch(e) {
+    e.preventDefault();
+    const cleanPrompt = radarPrompt.trim();
+    if (!cleanPrompt) {
+      showToast('Digite um prompt de busca (ex: chocolate meio amargo 1kg).', 'error');
+      return;
+    }
+
+    try {
+      setRadarSearching(true);
+      setRadarOutcome(null);
+
+      if (radarStockId) {
+        const res = await api.checkStockNetworkPrice(Number(radarStockId), {
+          applyToCost: false,
+          prompt: cleanPrompt,
+          marketplaces: radarMarketplaces,
+        });
+        setRadarOutcome({
+          prompt: cleanPrompt,
+          stockItemId: Number(radarStockId),
+          results: res.marketplaceResults || [],
+          bestQuote: res.quote
+            ? {
+                provider: res.quote.provider,
+                foundPrice: res.quote.found_price,
+                isPromotion: res.quote.is_promotion,
+                discountPct: res.quote.discount_pct,
+              }
+            : null,
+        });
+        showToast(
+          `Melhor cotação encontrada em ${res.quote?.provider}: ${formatBRL(res.quote?.found_price)}`,
+          'success'
+        );
+        await onReload();
+      } else {
+        const res = await api.searchStockByPrompt({
+          prompt: cleanPrompt,
+          marketplaces: radarMarketplaces,
+        });
+        setRadarOutcome({
+          prompt: res.prompt,
+          stockItemId: null,
+          results: res.results || [],
+          bestQuote: res.bestQuote || null,
+        });
+        if (res.bestQuote) {
+          showToast(
+            `Melhor valor encontrado em ${res.bestQuote.provider}: ${formatBRL(res.bestQuote.foundPrice)}`,
+            'success'
+          );
+        } else {
+          showToast(
+            'Nenhum marketplace retornou preço automaticamente. Use os links diretos abaixo.',
+            'info'
+          );
+        }
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setRadarSearching(false);
+    }
+  }
+
+  function prefillNewStockFromQuote(quoteResult, promptText) {
+    setEditingId(null);
+    setForm({
+      ...EMPTY_FORM,
+      name: quoteResult.foundTitle?.slice(0, 80) || promptText,
+      unitCost: quoteResult.foundPrice,
+      referenceCost: quoteResult.originalPrice || quoteResult.foundPrice,
+      networkSearchQuery: promptText,
+      networkMarketplaces: [...radarMarketplaces],
+    });
+    setFormOpen(true);
+    showToast('Dados preenchidos no formulário de cadastro de estoque!', 'success');
   }
 
   async function handleSubmit(e) {
@@ -99,15 +213,36 @@ export function StockTab({ stockItems, onReload, showToast }) {
   async function handleCheckNetwork(item) {
     try {
       setCheckingId(item.id);
-      const res = await api.checkStockNetworkPrice(item.id, false);
+      const marketplaces = parseItemMarketplaces(item.network_marketplaces);
+      const res = await api.checkStockNetworkPrice(item.id, {
+        applyToCost: false,
+        marketplaces,
+      });
+      setRadarPrompt(item.network_search_query || item.name);
+      setRadarStockId(String(item.id));
+      setRadarMarketplaces(marketplaces);
+      setRadarOutcome({
+        prompt: item.network_search_query || item.name,
+        stockItemId: item.id,
+        results: res.marketplaceResults || [],
+        bestQuote: res.quote
+          ? {
+              provider: res.quote.provider,
+              foundPrice: res.quote.found_price,
+              isPromotion: res.quote.is_promotion,
+              discountPct: res.quote.discount_pct,
+            }
+          : null,
+      });
+
       if (res.quote?.is_promotion) {
         showToast(
-          `Promoção encontrada para ${item.name}: ${formatBRL(res.quote.found_price)} (-${res.quote.discount_pct}%)!`,
+          `Promoção em ${res.quote.provider} para ${item.name}: ${formatBRL(res.quote.found_price)} (-${res.quote.discount_pct}%)!`,
           'success'
         );
       } else {
         showToast(
-          `Cotação atualizada para ${item.name}: ${formatBRL(res.quote.found_price)}`,
+          `Melhor cotação (${res.quote?.provider}) para ${item.name}: ${formatBRL(res.quote?.found_price)}`,
           'success'
         );
       }
@@ -176,140 +311,323 @@ export function StockTab({ stockItems, onReload, showToast }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {formOpen && (
-      <form onSubmit={handleSubmit} className="card">
-        <div className="flex-between" style={{ marginBottom: 14 }}>
+      {/* Radar de Busca por Prompt (Mercado Livre, Shopee, Amazon) */}
+      <form onSubmit={handleRadarSearch} className="card" style={{ borderColor: 'var(--accent)' }}>
+        <div className="flex-between" style={{ marginBottom: 12 }}>
           <div>
-            <h2>{editingId ? 'Editar Produto no Estoque' : 'Cadastrar Produto no Estoque'}</h2>
+            <h2>🔎 Radar de Preços por Prompt</h2>
             <p className="muted">
-              Informe um termo de busca ou URL para consultar automaticamente preços e promoções na rede.
+              Digite o prompt do insumo/produto para consultar valores e promoções no{' '}
+              <strong>Mercado Livre</strong>, <strong>Shopee</strong> e <strong>Amazon</strong>.
             </p>
           </div>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={resetForm}>
-            Fechar Formulário
-          </button>
         </div>
 
-        <div className="form-grid">
-          <div className="field">
-            <label>Nome do Produto / Insumo *</label>
+        <div className="form-grid" style={{ alignItems: 'end' }}>
+          <div className="field" style={{ gridColumn: 'span 2' }}>
+            <label>Prompt de Busca na Rede *</label>
             <input
               className="input"
               required
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="Ex: Chocolate Meio Amargo 50%"
+              value={radarPrompt}
+              onChange={(e) => setRadarPrompt(e.target.value)}
+              placeholder="Ex: chocolate meio amargo 50% 1kg, leite condensado 395g caixa..."
             />
           </div>
+
           <div className="field">
-            <label>SKU / Código</label>
-            <input
+            <label>Vincular a Insumo do Estoque (Opcional)</label>
+            <select
               className="input"
-              value={form.sku}
-              onChange={(e) => setForm({ ...form, sku: e.target.value })}
-              placeholder="INS-CHOC50"
-            />
-          </div>
-          <div className="field">
-            <label>Categoria</label>
-            <input
-              className="input"
-              value={form.category}
-              onChange={(e) => setForm({ ...form, category: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Unidade (kg, g, L, un)</label>
-            <input
-              className="input"
-              value={form.unit}
-              onChange={(e) => setForm({ ...form, unit: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Quantidade Atual</label>
-            <input
-              type="number"
-              step="0.001"
-              className="input"
-              value={form.quantity}
-              onChange={(e) => setForm({ ...form, quantity: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Estoque Mínimo (Alerta)</label>
-            <input
-              type="number"
-              step="0.001"
-              className="input"
-              value={form.minQuantity}
-              onChange={(e) => setForm({ ...form, minQuantity: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Custo Unitário Atual (R$)</label>
-            <input
-              type="number"
-              step="0.01"
-              className="input"
-              value={form.unitCost}
-              onChange={(e) => setForm({ ...form, unitCost: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Custo Referência Normal (R$)</label>
-            <input
-              type="number"
-              step="0.01"
-              className="input"
-              value={form.referenceCost}
-              onChange={(e) => setForm({ ...form, referenceCost: e.target.value })}
-              placeholder="Opcional p/ detectar promo"
-            />
-          </div>
-          <div className="field">
-            <label>Termo de Busca Automática na Rede</label>
-            <input
-              className="input"
-              value={form.networkSearchQuery}
-              onChange={(e) => setForm({ ...form, networkSearchQuery: e.target.value })}
-              placeholder="Ex: chocolate meio amargo 1kg"
-            />
-          </div>
-          <div className="field">
-            <label>URL Específica do Fornecedor (Opcional)</label>
-            <input
-              className="input"
-              value={form.networkSourceUrl}
-              onChange={(e) => setForm({ ...form, networkSourceUrl: e.target.value })}
-              placeholder="https://..."
-            />
+              value={radarStockId}
+              onChange={(e) => {
+                const val = e.target.value;
+                setRadarStockId(val);
+                const found = stockItems.find((s) => String(s.id) === val);
+                if (found) {
+                  setRadarPrompt(found.network_search_query || found.name);
+                  setRadarMarketplaces(parseItemMarketplaces(found.network_marketplaces));
+                }
+              }}
+            >
+              <option value="">Busca livre (sem vincular)</option>
+              {stockItems.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({formatBRL(s.unit_cost)}/{s.unit})
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
-        <div className="flex-between" style={{ marginTop: 14 }}>
-          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.9rem' }}>
-            <input
-              type="checkbox"
-              checked={form.autoSearchEnabled}
-              onChange={(e) => setForm({ ...form, autoSearchEnabled: e.target.checked })}
-            />
-            Incluir na busca automática na rede em lote
-          </label>
-          <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? 'Salvando...' : editingId ? 'Salvar Alterações' : 'Cadastrar no Estoque'}
+        <div className="flex-between" style={{ marginTop: 12 }}>
+          <div className="flex-gap">
+            <span className="muted" style={{ fontWeight: 600 }}>Fontes:</span>
+            {MARKETPLACES.map((mp) => (
+              <button
+                key={mp.id}
+                type="button"
+                className={`chip ${radarMarketplaces.includes(mp.id) ? 'active' : ''}`}
+                onClick={() => toggleMarketplace(radarMarketplaces, setRadarMarketplaces, mp.id)}
+              >
+                {mp.label}
+              </button>
+            ))}
+          </div>
+
+          <button type="submit" className="btn btn-primary" disabled={radarSearching}>
+            {radarSearching ? 'Consultando marketplaces...' : '🔎 Buscar Valores na Rede'}
           </button>
         </div>
+
+        {/* Resultados Comparativos dos Marketplaces */}
+        {radarOutcome && (
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+            <div className="flex-between" style={{ marginBottom: 10 }}>
+              <strong>Resultados para: "{radarOutcome.prompt}"</strong>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setRadarOutcome(null)}
+              >
+                Limpar resultados
+              </button>
+            </div>
+
+            <div className="kpi-grid" style={{ marginBottom: 0 }}>
+              {radarOutcome.results.map((r) => {
+                const isBest =
+                  r.success &&
+                  radarOutcome.bestQuote &&
+                  r.provider === radarOutcome.bestQuote.provider &&
+                  r.foundPrice === radarOutcome.bestQuote.foundPrice;
+
+                return (
+                  <div
+                    key={r.marketplace}
+                    className="kpi-card"
+                    style={{
+                      borderColor: isBest ? 'var(--green)' : 'var(--border)',
+                      background: isBest ? '#f0fdf4' : 'var(--surface)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <div>
+                      <div className="flex-between">
+                        <strong>{r.provider}</strong>
+                        {isBest && <span className="badge badge-green">Melhor Preço</span>}
+                        {!isBest && r.isPromotion && (
+                          <span className="badge badge-amber">Promo -{r.discountPct}%</span>
+                        )}
+                      </div>
+
+                      {r.success ? (
+                        <div style={{ marginTop: 8 }}>
+                          <div style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--ink)' }}>
+                            {formatBRL(r.foundPrice)}
+                          </div>
+                          {r.originalPrice && (
+                            <div className="muted" style={{ textDecoration: 'line-through' }}>
+                              De {formatBRL(r.originalPrice)} (-{r.discountPct}%)
+                            </div>
+                          )}
+                          <div className="muted" style={{ marginTop: 4 }}>
+                            {r.foundTitle}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="muted" style={{ marginTop: 8 }}>
+                          {r.error}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex-gap" style={{ marginTop: 6 }}>
+                      <a
+                        href={r.sourceUrl || r.searchPageUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-secondary btn-sm"
+                        style={{ textDecoration: 'none' }}
+                      >
+                        {r.success ? 'Ver Oferta' : `Abrir ${r.provider}`}
+                      </a>
+                      {r.success && !radarOutcome.stockItemId && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => prefillNewStockFromQuote(r, radarOutcome.prompt)}
+                        >
+                          + Usar no Estoque
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </form>
+
+      {/* Cadastro / Edição de Insumo */}
+      {formOpen && (
+        <form onSubmit={handleSubmit} className="card">
+          <div className="flex-between" style={{ marginBottom: 14 }}>
+            <div>
+              <h2>{editingId ? 'Editar Produto no Estoque' : 'Cadastrar Produto no Estoque'}</h2>
+              <p className="muted">
+                Defina o prompt de busca e os marketplaces (Mercado Livre, Shopee, Amazon) para monitoramento automático.
+              </p>
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={resetForm}>
+              Fechar Formulário
+            </button>
+          </div>
+
+          <div className="form-grid">
+            <div className="field">
+              <label>Nome do Produto / Insumo *</label>
+              <input
+                className="input"
+                required
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder="Ex: Chocolate Meio Amargo 50%"
+              />
+            </div>
+            <div className="field">
+              <label>SKU / Código</label>
+              <input
+                className="input"
+                value={form.sku}
+                onChange={(e) => setForm({ ...form, sku: e.target.value })}
+                placeholder="INS-CHOC50"
+              />
+            </div>
+            <div className="field">
+              <label>Categoria</label>
+              <input
+                className="input"
+                value={form.category}
+                onChange={(e) => setForm({ ...form, category: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Unidade (kg, g, L, un)</label>
+              <input
+                className="input"
+                value={form.unit}
+                onChange={(e) => setForm({ ...form, unit: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Quantidade Atual</label>
+              <input
+                type="number"
+                step="0.001"
+                className="input"
+                value={form.quantity}
+                onChange={(e) => setForm({ ...form, quantity: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Estoque Mínimo (Alerta)</label>
+              <input
+                type="number"
+                step="0.001"
+                className="input"
+                value={form.minQuantity}
+                onChange={(e) => setForm({ ...form, minQuantity: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Custo Unitário Atual (R$)</label>
+              <input
+                type="number"
+                step="0.01"
+                className="input"
+                value={form.unitCost}
+                onChange={(e) => setForm({ ...form, unitCost: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Custo Referência Normal (R$)</label>
+              <input
+                type="number"
+                step="0.01"
+                className="input"
+                value={form.referenceCost}
+                onChange={(e) => setForm({ ...form, referenceCost: e.target.value })}
+                placeholder="Opcional p/ detectar promo"
+              />
+            </div>
+            <div className="field">
+              <label>Prompt de Busca na Rede</label>
+              <input
+                className="input"
+                value={form.networkSearchQuery}
+                onChange={(e) => setForm({ ...form, networkSearchQuery: e.target.value })}
+                placeholder="Ex: chocolate meio amargo 1kg"
+              />
+            </div>
+            <div className="field">
+              <label>URL Específica do Fornecedor (Opcional)</label>
+              <input
+                className="input"
+                value={form.networkSourceUrl}
+                onChange={(e) => setForm({ ...form, networkSourceUrl: e.target.value })}
+                placeholder="https://..."
+              />
+            </div>
+          </div>
+
+          <div className="flex-gap" style={{ marginTop: 12 }}>
+            <span className="muted" style={{ fontWeight: 600 }}>Marketplaces monitorados:</span>
+            {MARKETPLACES.map((mp) => (
+              <button
+                key={mp.id}
+                type="button"
+                className={`chip ${form.networkMarketplaces.includes(mp.id) ? 'active' : ''}`}
+                onClick={() =>
+                  toggleMarketplace(
+                    form.networkMarketplaces,
+                    (next) => setForm({ ...form, networkMarketplaces: next }),
+                    mp.id
+                  )
+                }
+              >
+                {mp.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-between" style={{ marginTop: 14 }}>
+            <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.9rem' }}>
+              <input
+                type="checkbox"
+                checked={form.autoSearchEnabled}
+                onChange={(e) => setForm({ ...form, autoSearchEnabled: e.target.checked })}
+              />
+              Incluir na busca automática na rede em lote
+            </label>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Salvando...' : editingId ? 'Salvar Alterações' : 'Cadastrar no Estoque'}
+            </button>
+          </div>
+        </form>
       )}
 
       {/* Lista de Estoque + Cotações na Rede */}
       <div className="card">
         <div className="flex-between" style={{ marginBottom: 14 }}>
           <div>
-            <h2>Estoque & Radar de Preços na Rede</h2>
+            <h2>Estoque & Monitoramento de Preços</h2>
             <p className="muted">
-              Consulte preços na rede para encontrar promoções e atualizar o custo dos produtos do cardápio.
+              Consulte Mercado Livre, Shopee e Amazon para encontrar promoções e atualizar o custo dos produtos do cardápio.
             </p>
           </div>
           <div className="flex-gap">
@@ -326,11 +644,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
                 + Novo Insumo
               </button>
             )}
-            <button
-              className="btn btn-success"
-              disabled={checkingAll}
-              onClick={handleCheckAll}
-            >
+            <button className="btn btn-success" disabled={checkingAll} onClick={handleCheckAll}>
               {checkingAll ? 'Consultando rede...' : '🔎 Buscar Todos na Rede'}
             </button>
           </div>
@@ -340,7 +654,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
           <table>
             <thead>
               <tr>
-                <th>Produto</th>
+                <th>Produto & Prompt</th>
                 <th>Qtd / Mínimo</th>
                 <th>Custo Atual</th>
                 <th>Última Cotação na Rede</th>
@@ -350,6 +664,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
             <tbody>
               {stockItems.map((item) => {
                 const isLow = Number(item.quantity) <= Number(item.min_quantity);
+                const itemMps = parseItemMarketplaces(item.network_marketplaces);
                 return (
                   <tr key={item.id}>
                     <td>
@@ -357,7 +672,19 @@ export function StockTab({ stockItems, onReload, showToast }) {
                       <div className="muted">
                         {item.category} {item.sku ? `• ${item.sku}` : ''}
                       </div>
-                      <div className="muted">Busca: "{item.network_search_query || item.name}"</div>
+                      <div className="muted">
+                        Prompt: "{item.network_search_query || item.name}"
+                      </div>
+                      <div className="flex-gap" style={{ marginTop: 4 }}>
+                        {itemMps.map((mpId) => {
+                          const meta = MARKETPLACES.find((m) => m.id === mpId);
+                          return (
+                            <span key={mpId} className="badge badge-neutral">
+                              {meta?.badge || mpId}
+                            </span>
+                          );
+                        })}
+                      </div>
                     </td>
                     <td>
                       <div>
@@ -365,7 +692,9 @@ export function StockTab({ stockItems, onReload, showToast }) {
                           {Number(item.quantity).toFixed(2).replace(/\.00$/, '')} {item.unit}
                         </strong>
                       </div>
-                      <div className="muted">Mín: {item.min_quantity} {item.unit}</div>
+                      <div className="muted">
+                        Mín: {item.min_quantity} {item.unit}
+                      </div>
                       {isLow && <span className="badge badge-red">Estoque Baixo</span>}
                       <div className="flex-gap" style={{ marginTop: 6 }}>
                         <button
@@ -395,7 +724,10 @@ export function StockTab({ stockItems, onReload, showToast }) {
                             <strong>{formatBRL(item.last_network_price)}</strong>
                             {item.is_promotion_found && (
                               <span className="badge badge-green">
-                                Promoção {item.promotion_discount_pct > 0 ? `-${item.promotion_discount_pct}%` : ''}
+                                Promoção{' '}
+                                {item.promotion_discount_pct > 0
+                                  ? `-${item.promotion_discount_pct}%`
+                                  : ''}
                               </span>
                             )}
                           </div>
@@ -439,7 +771,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
                           disabled={checkingId === item.id}
                           onClick={() => handleCheckNetwork(item)}
                         >
-                          {checkingId === item.id ? 'Buscando...' : 'Buscar na Rede'}
+                          {checkingId === item.id ? 'Buscando...' : '🔎 Buscar na Rede'}
                         </button>
                         <button
                           className="btn btn-secondary btn-sm"
@@ -474,7 +806,10 @@ export function StockTab({ stockItems, onReload, showToast }) {
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="flex-between" style={{ marginBottom: 14 }}>
               <h3>Histórico na Rede — {quotesModalItem.name}</h3>
-              <button className="btn btn-secondary btn-sm" onClick={() => setQuotesModalItem(null)}>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setQuotesModalItem(null)}
+              >
                 Fechar
               </button>
             </div>
