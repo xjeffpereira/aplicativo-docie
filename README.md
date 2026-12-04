@@ -58,4 +58,5 @@ pnpm dev:frontend
 ### 5. Executar testes automatizados
 ```bash
 pnpm test
-```(Primeira versão do aplicativo docie utilizando antigravity)
+```
+
