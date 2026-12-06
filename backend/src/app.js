@@ -13,7 +13,11 @@ export const DEFAULT_UPLOADS_DIR = path.resolve(__dirname, '..', 'uploads');
 export function createApp(db, options = {}) {
   const app = express();
   const uploadsDir = options.uploadsDir || DEFAULT_UPLOADS_DIR;
-  fs.mkdirSync(uploadsDir, { recursive: true });
+  try {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  } catch {
+    // Ignore read-only/serverless disk errors; uploaded_images are persisted in PostgreSQL
+  }
 
   const rawCors = options.corsOrigin || env.corsOrigin || '*';
   const corsOrigin =
@@ -30,6 +34,23 @@ export function createApp(db, options = {}) {
   app.use(express.json({ limit: '8mb' }));
 
   app.use('/api/uploads', express.static(uploadsDir));
+  app.get('/api/uploads/:filename', async (req, res, next) => {
+    try {
+      const filename = path.basename(req.params.filename || '');
+      const { rows } = await db.query(
+        `SELECT mime_type, data FROM uploaded_images WHERE filename = $1 LIMIT 1`,
+        [filename]
+      );
+      if (rows.length === 0) {
+        return res.status(404).json({ error: 'Imagem não encontrada.' });
+      }
+      res.setHeader('Content-Type', rows[0].mime_type);
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.send(rows[0].data);
+    } catch (err) {
+      next(err);
+    }
+  });
   app.use('/api', createPublicRouter(db));
   app.use('/api/admin', createAdminRouter(db, { ...options, uploadsDir }));
 

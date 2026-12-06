@@ -15,5 +15,9 @@
     "firebase:login": "pnpm dlx firebase-tools@latest login",
     "firebase:emulate": "pnpm dlx firebase-tools@latest emulators:start --only hosting",
     "firebase:deploy": "pnpm build && pnpm dlx firebase-tools@latest deploy --only hosting"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.16",
+    "@neon/env": "^2.1.19"
   }
 }

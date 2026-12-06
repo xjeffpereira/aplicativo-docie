@@ -185,3 +185,10 @@ CREATE TABLE IF NOT EXISTS store_settings (
 );
 
 INSERT INTO store_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS uploaded_images (
+  filename VARCHAR(120) PRIMARY KEY,
+  mime_type VARCHAR(60) NOT NULL,
+  data BYTEA NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

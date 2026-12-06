@@ -60,8 +60,19 @@ export function createAdminRouter(db, options = {}) {
       const ext = extMap[mime] || 'jpg';
       const filename = `menu-${crypto.randomBytes(8).toString('hex')}.${ext}`;
 
-      await fs.mkdir(uploadsDir, { recursive: true });
-      await fs.writeFile(path.join(uploadsDir, filename), buffer);
+      try {
+        await fs.mkdir(uploadsDir, { recursive: true });
+        await fs.writeFile(path.join(uploadsDir, filename), buffer);
+      } catch {
+        // Ignore read-only/ephemeral disk errors; image is persisted in PostgreSQL below
+      }
+
+      await db.query(
+        `INSERT INTO uploaded_images (filename, mime_type, data)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (filename) DO UPDATE SET mime_type = EXCLUDED.mime_type, data = EXCLUDED.data`,
+        [filename, mime, buffer]
+      );
 
       res.status(201).json({ url: `/api/uploads/${filename}` });
     } catch (err) {

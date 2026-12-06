@@ -14,8 +14,8 @@ async function bootstrap() {
 
   const app = createApp(defaultPool);
 
-  app.listen(env.port, () => {
-    console.log(`API Dociê Gestão rodando em http://localhost:${env.port}`);
+  app.listen(env.port, '0.0.0.0', () => {
+    console.log(`API Dociê Gestão rodando em http://0.0.0.0:${env.port}`);
   });
 
   if (env.autoPriceCheckMinutes > 0) {

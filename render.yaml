@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: docie-api
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL
+        value: "true"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        value: "http://localhost:5173,https://docie-1b382.web.app,https://docie-1b382.firebaseapp.com"
+      - key: ADMIN_EMAIL
+        value: "admin@docie.com.br"
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: AUTO_PRICE_CHECK_MINUTES
+        value: "0"

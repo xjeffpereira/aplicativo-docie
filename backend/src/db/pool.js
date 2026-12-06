@@ -6,11 +6,29 @@ const { Pool, types } = pg;
 // Return NUMERIC (OID 1700) as JavaScript float numbers for cleaner JSON responses
 types.setTypeParser(1700, (value) => (value === null ? null : Number.parseFloat(value)));
 
-export function createPool(connectionString = env.databaseUrl) {
+export function shouldUseSsl(connectionString, envFlag = process.env.DATABASE_SSL) {
+  if (envFlag === 'false') return false;
+  if (envFlag === 'true') return true;
+  if (!connectionString || typeof connectionString !== 'string') return false;
+  if (connectionString.includes('sslmode=require')) return true;
+
+  try {
+    const parsed = new URL(connectionString);
+    const host = parsed.hostname;
+    if (!host) return false;
+    return !['localhost', '127.0.0.1', '::1', 'postgres'].includes(host);
+  } catch {
+    return false;
+  }
+}
+
+export function createPool(connectionString = env.databaseUrl, extraOptions = {}) {
   return new Pool({
     connectionString,
-    connectionTimeoutMillis: 5000,
+    ssl: shouldUseSsl(connectionString) ? { rejectUnauthorized: false } : undefined,
+    connectionTimeoutMillis: 10000,
     idleTimeoutMillis: 30000,
+    ...extraOptions,
   });
 }
 

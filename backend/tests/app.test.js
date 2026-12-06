@@ -6,6 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
+import { shouldUseSsl } from '../src/db/pool.js';
+import { createWebHandler } from '../src/neonFunction.js';
 import { hashPassword, signToken, verifyPassword, verifyToken } from '../src/services/authService.js';
 import { validateAndCalculateCoupon } from '../src/services/couponService.js';
 import {
@@ -113,6 +115,7 @@ function createMockDb() {
     stock_movements: [],
     stock_price_quotes: [],
     price_suggestions: [],
+    uploaded_images: [],
   };
 
   async function query(sql, params = []) {
@@ -232,6 +235,22 @@ function createMockDb() {
       };
       state.price_suggestions.push(row);
       return { rows: [row] };
+    }
+
+    if (normalized.startsWith('INSERT INTO uploaded_images')) {
+      const [filename, mime_type, data] = params;
+      const existing = state.uploaded_images.find((u) => u.filename === filename);
+      if (existing) {
+        existing.mime_type = mime_type;
+        existing.data = data;
+      } else {
+        state.uploaded_images.push({ filename, mime_type, data });
+      }
+      return { rows: [] };
+    }
+
+    if (normalized.startsWith('SELECT mime_type, data FROM uploaded_images WHERE filename = $1')) {
+      return { rows: state.uploaded_images.filter((u) => u.filename === params[0]) };
     }
 
     if (normalized.startsWith('BEGIN') || normalized.startsWith('COMMIT') || normalized.startsWith('ROLLBACK')) {
@@ -545,10 +564,27 @@ test('HTTP API: uploads menu image and serves it via /api/uploads', async () => 
     const fileRes = await fetch(`http://127.0.0.1:${port}${url}`);
     assert.equal(fileRes.status, 200);
     assert.match(fileRes.headers.get('content-type') || '', /image\/png/);
+
+    // Simulate ephemeral disk loss (e.g. Render free instance restart) and verify PostgreSQL fallback
+    const filename = path.basename(url);
+    await fs.rm(path.join(tmpUploadsDir, filename), { force: true });
+    const dbFallbackRes = await fetch(`http://127.0.0.1:${port}${url}`);
+    assert.equal(dbFallbackRes.status, 200);
+    assert.match(dbFallbackRes.headers.get('content-type') || '', /image\/png/);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpUploadsDir, { recursive: true, force: true });
   }
+});
+
+test('PostgreSQL SSL auto-detection handles local, cloud, and override flags', () => {
+  assert.equal(shouldUseSsl('postgresql://docie:docie123@localhost:5432/docie_db', undefined), false);
+  assert.equal(shouldUseSsl('postgresql://docie:docie123@127.0.0.1:5432/docie_db', undefined), false);
+  assert.equal(shouldUseSsl('postgresql://docie:docie123@postgres:5432/docie_db', undefined), false);
+  assert.equal(shouldUseSsl('postgresql://user:pass@ep-cool-host.us-east-2.aws.neon.tech/neondb', undefined), true);
+  assert.equal(shouldUseSsl('postgresql://docie:docie123@localhost:5432/docie_db?sslmode=require', undefined), true);
+  assert.equal(shouldUseSsl('postgresql://user:pass@ep-cool-host.aws.neon.tech/neondb', 'false'), false);
+  assert.equal(shouldUseSsl('postgresql://docie:docie123@localhost:5432/docie_db', 'true'), true);
 });
 
 test('PIX BR Code generator builds valid EMV payload, CRC16, and QR Code PNG', async () => {
@@ -584,4 +620,67 @@ test('PIX BR Code generator builds valid EMV payload, CRC16, and QR Code PNG', a
     txid: 'DOC-A1B2C3',
   });
   assert.ok(charge.qrCodeDataUrl.startsWith('data:image/png;base64,'));
+});
+
+test('Neon Function Web handler translates Express routes, CORS, auth, and binary uploads', async () => {
+  const db = createMockDb();
+  const tmpUploadsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'docie-web-uploads-'));
+  const app = createApp(db, {
+    uploadsDir: tmpUploadsDir,
+    corsOrigin: 'https://docie-1b382.web.app',
+  });
+  const handler = createWebHandler(app);
+
+  try {
+    const healthRes = await handler(new Request('https://example.neon.tech/api/health'));
+    assert.equal(healthRes.status, 200);
+    assert.deepEqual(await healthRes.json(), { ok: true, database: 'connected' });
+
+    const preflightRes = await handler(
+      new Request('https://example.neon.tech/api/menu', {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://docie-1b382.web.app',
+          'Access-Control-Request-Method': 'GET',
+        },
+      })
+    );
+    assert.equal(preflightRes.status, 204);
+    assert.equal(
+      preflightRes.headers.get('access-control-allow-origin'),
+      'https://docie-1b382.web.app'
+    );
+
+    const loginRes = await handler(
+      new Request('https://example.neon.tech/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@docie.com.br', password: 'admin123' }),
+      })
+    );
+    assert.equal(loginRes.status, 200);
+    const { token } = await loginRes.json();
+    assert.ok(token);
+
+    const tinyPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    const uploadRes = await handler(
+      new Request('https://example.neon.tech/api/admin/uploads/image', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ dataUrl: tinyPng }),
+      })
+    );
+    assert.equal(uploadRes.status, 201);
+    const { url } = await uploadRes.json();
+
+    const imgRes = await handler(new Request(`https://example.neon.tech${url}`));
+    assert.equal(imgRes.status, 200);
+    assert.match(imgRes.headers.get('content-type') || '', /image\/png/);
+  } finally {
+    await fs.rm(tmpUploadsDir, { recursive: true, force: true });
+  }
 });

@@ -62,36 +62,35 @@ pnpm test
 
 ---
 
-## Deploy Gratuito com Firebase Hosting (Plano Spark)
+## Deploy 100% Gratuito (Firebase Spark + Render Free + Neon PostgreSQL)
 
-O **Firebase App Hosting** exige o plano pago Blaze. Para usar o **plano gratuito (Spark)**, este projeto está configurado com o **Firebase Hosting clássico** (`firebase.json` apontando para `frontend/dist`).
+O **Firebase App Hosting** exige o plano pago Blaze. Para publicar tudo **gratuitamente**, o projeto combina:
+- **Banco PostgreSQL gratuito e permanente**: [Neon](https://neon.tech) (plano Free)
+- **Backend Node.js (Express)**: [Render](https://render.com) (plano Free via `render.yaml`)
+- **Frontend React/Vite**: **Firebase Hosting** no plano gratuito **Spark** (`docie-1b382`)
 
-### 1. Autenticar e selecionar seu projeto Firebase
-*(Se `npx` estiver disponível, você pode usar `npx -y firebase-tools@latest`; caso contrário, use `pnpm dlx firebase-tools@latest`.)*
+### Passo 1 — Criar o PostgreSQL gratuito no Neon
+1. Crie um projeto gratuito em [neon.tech](https://neon.tech) e copie a **Connection String** (`postgresql://...?sslmode=require`).
 
-```bash
-pnpm dlx firebase-tools@latest login
-pnpm dlx firebase-tools@latest use SEU_FIREBASE_PROJECT_ID
-```
+### Passo 2 — Publicar o Backend gratuito no Render
+1. Faça push do repositório para o GitHub (`git push origin main`).
+2. No [Render Dashboard](https://dashboard.render.com), clique em **New + → Blueprint** e selecione este repositório (`render.yaml` já está configurado).
+3. Preencha as variáveis solicitadas:
+   - `DATABASE_URL`: cole a URL do Neon.
+   - `ADMIN_PASSWORD`: senha desejada para o painel admin.
+4. Após o deploy, o Render criará a API em `https://docie-api.onrender.com` (as tabelas, o admin inicial e o seed são aplicados automaticamente no boot).
 
-### 2. Configurar a URL da API em produção
-Crie `frontend/.env.production` (baseado em `frontend/.env.example`) apontando para onde o backend Node.js + PostgreSQL estiver hospedado:
-
-```env
-VITE_API_URL=https://sua-api.exemplo.com/api
-```
-
-No backend (`.env` de produção), inclua os domínios do Firebase Hosting em `CORS_ORIGIN`:
-
-```env
-CORS_ORIGIN=http://localhost:5173,https://SEU_FIREBASE_PROJECT_ID.web.app,https://SEU_FIREBASE_PROJECT_ID.firebaseapp.com
-```
-
-### 3. Testar localmente no Emulador e fazer Deploy
-```bash
-pnpm build
-pnpm dlx firebase-tools@latest emulators:start --only hosting
-pnpm dlx firebase-tools@latest deploy --only hosting
-```
+### Passo 3 — Publicar o Frontend no Firebase Hosting (Plano Spark)
+1. Crie `frontend/.env.production` apontando para a URL da sua API no Render:
+   ```env
+   VITE_API_URL=https://docie-api.onrender.com/api
+   ```
+2. Faça login no Firebase (se ainda não estiver autenticado) e publique:
+   ```bash
+   pnpm dlx firebase-tools@latest login
+   pnpm dlx firebase-tools@latest use docie-1b382
+   pnpm firebase:deploy
+   ```
+3. Seu aplicativo estará no ar em `https://docie-1b382.web.app` e `https://docie-1b382.firebaseapp.com`.
 
 
