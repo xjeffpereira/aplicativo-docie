@@ -1,6 +1,3 @@
-<<<<<<< HEAD
-# aplicativo-docie
-=======
 # Dociê — Gestão de Pedidos, Estoque Inteligente & Cardápio Online
 
 Aplicação web full-stack desenvolvida com **React + JavaScript**, **Node.js (Express)** e **PostgreSQL**.

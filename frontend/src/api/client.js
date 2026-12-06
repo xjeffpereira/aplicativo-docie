@@ -1,6 +1,11 @@
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 const API_ORIGIN = /^https?:\/\//i.test(API_BASE) ? new URL(API_BASE).origin : '';
 
+export function getApiOrigin() {
+  if (API_ORIGIN) return API_ORIGIN;
+  return typeof window !== 'undefined' ? window.location.origin : '';
+}
+
 export function resolveAssetUrl(url) {
   if (!url) return '';
   if (/^(https?:|data:|blob:)/i.test(url)) return url;
@@ -64,6 +69,7 @@ async function request(path, options = {}) {
 
 export const api = {
   // Public
+  getPublicStoreProfile: () => request('/store-profile'),
   login: (email, password) => request('/auth/login', { method: 'POST', body: { email, password } }),
   getPublicMenu: (params = {}) => {
     const qs = new URLSearchParams();
@@ -150,4 +156,27 @@ export const api = {
     request('/admin/settings/pix', { method: 'PUT', auth: true, body: payload }),
   previewPix: (payload) =>
     request('/admin/settings/pix/preview', { method: 'POST', auth: true, body: payload }),
+
+  getAdminStoreProfile: () => request('/admin/settings/profile', { auth: true }),
+  updateAdminStoreProfile: (payload) =>
+    request('/admin/settings/profile', { method: 'PUT', auth: true, body: payload }),
+
+  getIntegrations: () => request('/admin/integrations', { auth: true }),
+  updateIntegration: (provider, payload) =>
+    request(`/admin/integrations/${encodeURIComponent(provider)}`, {
+      method: 'PUT',
+      auth: true,
+      body: payload,
+    }),
+  syncIntegration: (provider) =>
+    request(`/admin/integrations/${encodeURIComponent(provider)}/sync`, {
+      method: 'POST',
+      auth: true,
+    }),
+  simulateChannelOrder: (provider, payload) =>
+    request(`/admin/integrations/${encodeURIComponent(provider)}/simulate-order`, {
+      method: 'POST',
+      auth: true,
+      body: payload,
+    }),
 };

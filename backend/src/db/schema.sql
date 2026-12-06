@@ -192,3 +192,110 @@ CREATE TABLE IF NOT EXISTS uploaded_images (
   data BYTEA NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- ===== MULTICHANNEL INTEGRATIONS & SHARED INVENTORY (PHASE 1) =====
+ALTER TABLE menu_items
+  ADD COLUMN IF NOT EXISTS inventory_mode VARCHAR(20) NOT NULL DEFAULT 'HYBRID';
+
+ALTER TABLE orders
+  ALTER COLUMN service_area_id DROP NOT NULL;
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS source_channel VARCHAR(30) NOT NULL DEFAULT 'DOCIE';
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS external_order_id VARCHAR(120);
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS external_display_id VARCHAR(40);
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS stock_conflict BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_channel_ext_id
+  ON orders(source_channel, external_order_id)
+  WHERE external_order_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS channel_integrations (
+  id SERIAL PRIMARY KEY,
+  provider VARCHAR(30) UNIQUE NOT NULL CHECK (provider IN ('IFOOD', 'QUERO_DELIVERY')),
+  display_name VARCHAR(80) NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  sandbox_mode BOOLEAN NOT NULL DEFAULT TRUE,
+  receive_mode VARCHAR(20) NOT NULL DEFAULT 'HYBRID' CHECK (receive_mode IN ('WEBHOOK', 'POLLING', 'HYBRID')),
+  merchant_id VARCHAR(120),
+  webhook_secret VARCHAR(160),
+  credentials_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  commission_pct NUMERIC(5, 2) NOT NULL DEFAULT 0,
+  safety_buffer INTEGER NOT NULL DEFAULT 2,
+  resume_margin INTEGER NOT NULL DEFAULT 2,
+  auto_accept BOOLEAN NOT NULL DEFAULT FALSE,
+  auto_pause_out_of_stock BOOLEAN NOT NULL DEFAULT TRUE,
+  last_poll_at TIMESTAMPTZ,
+  last_webhook_at TIMESTAMPTZ,
+  last_error TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO channel_integrations (provider, display_name, commission_pct, safety_buffer, resume_margin)
+VALUES
+  ('IFOOD', 'iFood', 23.00, 2, 2),
+  ('QUERO_DELIVERY', 'Quero Delivery', 12.00, 2, 2)
+ON CONFLICT (provider) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS channel_menu_mappings (
+  id SERIAL PRIMARY KEY,
+  integration_id INTEGER NOT NULL REFERENCES channel_integrations(id) ON DELETE CASCADE,
+  menu_item_id INTEGER NOT NULL REFERENCES menu_items(id) ON DELETE CASCADE,
+  external_item_id VARCHAR(120),
+  external_category_id VARCHAR(120),
+  channel_price NUMERIC(12, 2),
+  last_published_available BOOLEAN NOT NULL DEFAULT TRUE,
+  sync_status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  last_synced_at TIMESTAMPTZ,
+  UNIQUE (integration_id, menu_item_id)
+);
+
+CREATE TABLE IF NOT EXISTS channel_events (
+  id SERIAL PRIMARY KEY,
+  provider VARCHAR(30) NOT NULL,
+  external_event_id VARCHAR(160) NOT NULL,
+  external_order_id VARCHAR(120),
+  event_type VARCHAR(60) NOT NULL,
+  source_mode VARCHAR(20) NOT NULL DEFAULT 'WEBHOOK',
+  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  processed_at TIMESTAMPTZ,
+  ack_sent_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (provider, external_event_id)
+);
+
+CREATE TABLE IF NOT EXISTS channel_sync_queue (
+  id SERIAL PRIMARY KEY,
+  integration_id INTEGER NOT NULL REFERENCES channel_integrations(id) ON DELETE CASCADE,
+  menu_item_id INTEGER REFERENCES menu_items(id) ON DELETE CASCADE,
+  action VARCHAR(30) NOT NULL CHECK (action IN ('PAUSE', 'UNPAUSE', 'UPDATE_PRICE')),
+  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DONE', 'FAILED')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  processed_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_sync_status
+  ON channel_sync_queue(status, created_at DESC);
+
+-- ===== STORE PROFILE, LOGO & THEME CONFIGURATION =====
+ALTER TABLE store_settings
+  ADD COLUMN IF NOT EXISTS store_type VARCHAR(40) NOT NULL DEFAULT 'CONFEITARIA';
+ALTER TABLE store_settings
+  ADD COLUMN IF NOT EXISTS store_subtitle VARCHAR(120) NOT NULL DEFAULT 'Confeitaria artesanal';
+ALTER TABLE store_settings
+  ADD COLUMN IF NOT EXISTS store_description TEXT NOT NULL DEFAULT 'Doces preparados em pequenos lotes diários com chocolate nobre, frutas frescas e receitas autorais.';
+ALTER TABLE store_settings
+  ADD COLUMN IF NOT EXISTS logo_url TEXT;
+ALTER TABLE store_settings
+  ADD COLUMN IF NOT EXISTS theme_preset VARCHAR(40) NOT NULL DEFAULT 'patisserie';
+ALTER TABLE store_settings
+  ADD COLUMN IF NOT EXISTS theme_accent VARCHAR(20);
+ALTER TABLE store_settings
+  ADD COLUMN IF NOT EXISTS theme_radius VARCHAR(20) NOT NULL DEFAULT 'medium';
+ALTER TABLE store_settings
+  ADD COLUMN IF NOT EXISTS theme_font_style VARCHAR(20) NOT NULL DEFAULT 'editorial';

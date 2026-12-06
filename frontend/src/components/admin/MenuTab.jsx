@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { api, resolveAssetUrl } from '../../api/client.js';
 import { formatBRL } from '../../utils/format.js';
+import { CameraIcon, MinusIcon, PatisserieMark, PlusIcon } from '../Icons.jsx';
 
 const EMPTY_MENU_FORM = {
   name: '',
@@ -9,10 +10,17 @@ const EMPTY_MENU_FORM = {
   salePrice: '',
   targetMarginPct: 60,
   preparedQuantity: 0,
+  inventoryMode: 'HYBRID',
   imageUrl: '',
   available: true,
   featured: false,
   ingredients: [],
+};
+
+const INVENTORY_MODE_LABELS = {
+  HYBRID: 'Híbrido',
+  PREPARED_ONLY: 'Pronta-entrega',
+  RECIPE_SHARED: 'Por insumos',
 };
 
 function readAndCompressImage(file) {
@@ -67,6 +75,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
       salePrice: item.sale_price,
       targetMarginPct: item.target_margin_pct,
       preparedQuantity: item.prepared_quantity ?? 0,
+      inventoryMode: item.inventory_mode || 'HYBRID',
       imageUrl: item.image_url || '',
       available: item.available,
       featured: item.featured,
@@ -90,7 +99,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
       const dataUrl = await readAndCompressImage(file);
       const res = await api.uploadMenuImage(dataUrl);
       setForm((prev) => ({ ...prev, imageUrl: res.url }));
-      showToast('Imagem importada com sucesso!', 'success');
+      showToast('Imagem importada com sucesso.', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -145,10 +154,10 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
 
       if (editingId) {
         await api.updateMenuItem(editingId, payload);
-        showToast('Produto do cardápio atualizado!', 'success');
+        showToast('Produto do cardápio atualizado.', 'success');
       } else {
         await api.createMenuItem(payload);
-        showToast('Produto adicionado ao cardápio!', 'success');
+        showToast('Produto adicionado ao cardápio.', 'success');
       }
       resetForm();
       await onReload();
@@ -195,244 +204,241 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {formOpen && (
-      <form onSubmit={handleSubmit} className="card">
-        <div className="flex-between" style={{ marginBottom: 14 }}>
-          <div>
-            <h2>{editingId ? 'Editar Item do Cardápio' : 'Cadastrar Produto no Cardápio'}</h2>
-            <p className="muted">
-              Vincule os insumos do estoque na ficha técnica para calcular o custo real e gerar sugestões de preço.
-            </p>
-          </div>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={resetForm}>
-            Fechar Formulário
-          </button>
-        </div>
-
-        <div className="form-grid">
-          <div className="field">
-            <label>Nome do Produto *</label>
-            <input
-              className="input"
-              required
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="Ex: Caixa 6 Brigadeiros Belga"
-            />
-          </div>
-          <div className="field">
-            <label>Categoria</label>
-            <input
-              className="input"
-              value={form.category}
-              onChange={(e) => setForm({ ...form, category: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Preço de Venda (R$) *</label>
-            <input
-              type="number"
-              step="0.01"
-              required
-              className="input"
-              value={form.salePrice}
-              onChange={(e) => setForm({ ...form, salePrice: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Margem Alvo (%)</label>
-            <input
-              type="number"
-              step="1"
-              min="5"
-              max="90"
-              className="input"
-              value={form.targetMarginPct}
-              onChange={(e) => setForm({ ...form, targetMarginPct: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Itens Preparados (Prontos)</label>
-            <input
-              type="number"
-              step="1"
-              min="0"
-              className="input"
-              value={form.preparedQuantity}
-              onChange={(e) => setForm({ ...form, preparedQuantity: e.target.value })}
-              placeholder="0"
-            />
-          </div>
-        </div>
-
-        <div className="field" style={{ marginTop: 12 }}>
-          <label>Descrição para o cliente</label>
-          <input
-            className="input"
-            value={form.description}
-            onChange={(e) => setForm({ ...form, description: e.target.value })}
-            placeholder="Descrição atrativa do doce/produto"
-          />
-        </div>
-
-        {/* Importação de Imagem do Produto */}
-        <div
-          style={{
-            marginTop: 14,
-            padding: 14,
-            border: '1px dashed var(--border)',
-            borderRadius: 12,
-            background: '#fafafa',
-          }}
-        >
-          <div className="flex-gap" style={{ alignItems: 'center', gap: 14 }}>
-            <div
-              style={{
-                width: 76,
-                height: 76,
-                borderRadius: 12,
-                background: 'var(--surface-alt)',
-                border: '1px solid var(--border)',
-                display: 'grid',
-                placeItems: 'center',
-                overflow: 'hidden',
-                flexShrink: 0,
-                fontSize: '1.8rem',
-              }}
-            >
-              {form.imageUrl ? (
-                <img
-                  src={resolveAssetUrl(form.imageUrl)}
-                  alt="Prévia do produto"
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                />
-              ) : (
-                <span>📷</span>
-              )}
+        <form onSubmit={handleSubmit} className="card">
+          <div className="flex-between" style={{ marginBottom: 14 }}>
+            <div>
+              <h2 style={{ fontSize: '1.55rem' }}>
+                {editingId ? 'Editar item do cardápio' : 'Cadastrar produto no cardápio'}
+              </h2>
+              <p className="muted" style={{ margin: '4px 0 0' }}>
+                Vincule os insumos do estoque na ficha técnica para calcular o custo real e gerar sugestões de preço.
+              </p>
             </div>
-
-            <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div className="flex-gap">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  style={{ display: 'none' }}
-                  onChange={handleImageFileChange}
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={uploadingImage}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  {uploadingImage ? 'Importando...' : '📷 Importar Imagem'}
-                </button>
-                {form.imageUrl && (
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-sm"
-                    onClick={() => setForm({ ...form, imageUrl: '' })}
-                  >
-                    Remover Imagem
-                  </button>
-                )}
-              </div>
-              <input
-                className="input"
-                value={form.imageUrl}
-                onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                placeholder="Ou cole a URL de uma imagem (https://...)"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="flex-gap" style={{ marginTop: 12 }}>
-          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.9rem' }}>
-            <input
-              type="checkbox"
-              checked={form.available}
-              onChange={(e) => setForm({ ...form, available: e.target.checked })}
-            />
-            Disponível para venda
-          </label>
-          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.9rem', marginLeft: 14 }}>
-            <input
-              type="checkbox"
-              checked={form.featured}
-              onChange={(e) => setForm({ ...form, featured: e.target.checked })}
-            />
-            Destaque no cardápio
-          </label>
-        </div>
-
-        {/* Ficha Técnica */}
-        <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
-          <div className="flex-between" style={{ marginBottom: 10 }}>
-            <strong>Ficha Técnica (Insumos do Estoque usados por unidade)</strong>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={addIngredientRow}>
-              + Adicionar Insumo
+            <button type="button" className="btn btn-secondary btn-sm" onClick={resetForm}>
+              Fechar formulário
             </button>
           </div>
 
-          {form.ingredients.length === 0 ? (
-            <p className="muted">Nenhum insumo vinculado ainda.</p>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {form.ingredients.map((row, idx) => {
-                const stock = stockItems.find((s) => String(s.id) === String(row.stockItemId));
-                return (
-                  <div key={idx} className="ingredient-row">
-                    <select
-                      className="input ingredient-select"
-                      value={row.stockItemId}
-                      onChange={(e) => updateIngredientRow(idx, 'stockItemId', e.target.value)}
-                    >
-                      {stockItems.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({formatBRL(s.unit_cost)}/{s.unit})
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      step="0.0001"
-                      className="input ingredient-qty"
-                      value={row.quantityRequired}
-                      onChange={(e) => updateIngredientRow(idx, 'quantityRequired', e.target.value)}
-                      placeholder="Qtd"
-                    />
-                    <span className="muted" style={{ minWidth: 36 }}>
-                      {stock?.unit || ''}
-                    </span>
+          <div className="form-grid">
+            <div className="field">
+              <label>Nome do produto *</label>
+              <input
+                className="input"
+                required
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder="Ex: Caixa 6 Brigadeiros Belga"
+              />
+            </div>
+            <div className="field">
+              <label>Categoria</label>
+              <input
+                className="input"
+                value={form.category}
+                onChange={(e) => setForm({ ...form, category: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Preço de venda (R$) *</label>
+              <input
+                type="number"
+                step="0.01"
+                required
+                className="input"
+                value={form.salePrice}
+                onChange={(e) => setForm({ ...form, salePrice: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Margem alvo (%)</label>
+              <input
+                type="number"
+                step="1"
+                min="5"
+                max="90"
+                className="input"
+                value={form.targetMarginPct}
+                onChange={(e) => setForm({ ...form, targetMarginPct: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Itens preparados (prontos)</label>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                className="input"
+                value={form.preparedQuantity}
+                onChange={(e) => setForm({ ...form, preparedQuantity: e.target.value })}
+                placeholder="0"
+              />
+            </div>
+            <div className="field">
+              <label>Política de estoque multicanal</label>
+              <select
+                className="input"
+                value={form.inventoryMode}
+                onChange={(e) => setForm({ ...form, inventoryMode: e.target.value })}
+              >
+                <option value="HYBRID">Híbrido (prontos nos apps + encomenda na loja)</option>
+                <option value="PREPARED_ONLY">Somente prontos (pronta-entrega)</option>
+                <option value="RECIPE_SHARED">Compartilhado por insumos da receita</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="field" style={{ marginTop: 12 }}>
+            <label>Descrição para o cliente</label>
+            <input
+              className="input"
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Descrição atrativa do doce ou sobremesa"
+            />
+          </div>
+
+          <div className="upload-dropzone">
+            <div className="flex-gap" style={{ alignItems: 'center', gap: 14 }}>
+              <div className="upload-thumb-box">
+                {form.imageUrl ? (
+                  <img
+                    src={resolveAssetUrl(form.imageUrl)}
+                    alt="Prévia do produto"
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                ) : (
+                  <CameraIcon size={24} />
+                )}
+              </div>
+
+              <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="flex-gap">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={handleImageFileChange}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={uploadingImage}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <CameraIcon size={14} />
+                    {uploadingImage ? 'Importando...' : 'Importar imagem'}
+                  </button>
+                  {form.imageUrl && (
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
-                      onClick={() => removeIngredientRow(idx)}
+                      onClick={() => setForm({ ...form, imageUrl: '' })}
                     >
-                      Remover
+                      Remover imagem
                     </button>
-                  </div>
-                );
-              })}
+                  )}
+                </div>
+                <input
+                  className="input"
+                  value={form.imageUrl}
+                  onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+                  placeholder="Ou cole a URL de uma imagem (https://...)"
+                />
+              </div>
             </div>
-          )}
-        </div>
+          </div>
 
-        <div style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end' }}>
-          <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? 'Salvando...' : editingId ? 'Salvar Produto' : 'Cadastrar no Cardápio'}
-          </button>
-        </div>
-      </form>
+          <div className="flex-gap" style={{ marginTop: 14 }}>
+            <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.88rem' }}>
+              <input
+                type="checkbox"
+                checked={form.available}
+                onChange={(e) => setForm({ ...form, available: e.target.checked })}
+              />
+              Disponível para venda
+            </label>
+            <label
+              className="flex-gap"
+              style={{ cursor: 'pointer', fontSize: '0.88rem', marginLeft: 14 }}
+            >
+              <input
+                type="checkbox"
+                checked={form.featured}
+                onChange={(e) => setForm({ ...form, featured: e.target.checked })}
+              />
+              Destaque no cardápio
+            </label>
+          </div>
+
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+            <div className="flex-between" style={{ marginBottom: 10 }}>
+              <strong>Ficha técnica (insumos do estoque por unidade)</strong>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={addIngredientRow}>
+                <PlusIcon size={14} />
+                Adicionar insumo
+              </button>
+            </div>
+
+            {form.ingredients.length === 0 ? (
+              <p className="muted">Nenhum insumo vinculado ainda.</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {form.ingredients.map((row, idx) => {
+                  const stock = stockItems.find((s) => String(s.id) === String(row.stockItemId));
+                  return (
+                    <div key={idx} className="ingredient-row">
+                      <select
+                        className="input ingredient-select"
+                        value={row.stockItemId}
+                        onChange={(e) => updateIngredientRow(idx, 'stockItemId', e.target.value)}
+                      >
+                        {stockItems.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({formatBRL(s.unit_cost)}/{s.unit})
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        step="0.0001"
+                        className="input ingredient-qty"
+                        value={row.quantityRequired}
+                        onChange={(e) => updateIngredientRow(idx, 'quantityRequired', e.target.value)}
+                        placeholder="Qtd"
+                      />
+                      <span className="muted" style={{ minWidth: 36 }}>
+                        {stock?.unit || ''}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => removeIngredientRow(idx)}
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Salvando...' : editingId ? 'Salvar produto' : 'Cadastrar no cardápio'}
+            </button>
+          </div>
+        </form>
       )}
 
-      {/* Tabela do Cardápio */}
       <div className="card">
-        <div className="flex-between" style={{ marginBottom: 14 }}>
+        <div className="flex-between" style={{ marginBottom: 16 }}>
           <div>
-            <h2>Cardápio & Saúde de Margens</h2>
-            <p className="muted">Controle disponibilidade, custo por ficha técnica e margem real de cada produto.</p>
+            <h2 style={{ fontSize: '1.6rem' }}>Cardápio e saúde de margens</h2>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Controle disponibilidade, custo por ficha técnica e margem real de cada produto.
+            </p>
           </div>
           {!formOpen && (
             <button
@@ -444,7 +450,8 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                 setFormOpen(true);
               }}
             >
-              + Novo Produto
+              <PlusIcon size={15} />
+              Novo produto
             </button>
           )}
         </div>
@@ -454,10 +461,10 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
               <tr>
                 <th>Produto</th>
                 <th>Preparados</th>
-                <th>Ficha Técnica</th>
-                <th>Custo Calc.</th>
-                <th>Venda / Margem</th>
-                <th>Preço Sugerido</th>
+                <th>Ficha técnica</th>
+                <th>Custo calc.</th>
+                <th>Venda e margem</th>
+                <th>Preço sugerido</th>
                 <th>Ações</th>
               </tr>
             </thead>
@@ -466,20 +473,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                 <tr key={item.id}>
                   <td>
                     <div className="flex-gap" style={{ alignItems: 'center', flexWrap: 'nowrap' }}>
-                      <div
-                        style={{
-                          width: 48,
-                          height: 48,
-                          borderRadius: 10,
-                          background: 'var(--surface-alt)',
-                          border: '1px solid var(--border)',
-                          display: 'grid',
-                          placeItems: 'center',
-                          overflow: 'hidden',
-                          flexShrink: 0,
-                          fontSize: '1.2rem',
-                        }}
-                      >
+                      <div className="menu-table-thumb">
                         {item.image_url ? (
                           <img
                             src={resolveAssetUrl(item.image_url)}
@@ -487,15 +481,18 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                           />
                         ) : (
-                          <span>🍰</span>
+                          <PatisserieMark size={22} />
                         )}
                       </div>
                       <div>
                         <strong>{item.name}</strong>
                         <div className="muted">{item.category}</div>
-                        <div style={{ marginTop: 4 }}>
+                        <div className="flex-gap" style={{ marginTop: 4 }}>
                           <span className={`badge ${item.available ? 'badge-green' : 'badge-red'}`}>
                             {item.available ? 'Disponível' : 'Pausado'}
+                          </span>
+                          <span className="badge badge-neutral">
+                            {INVENTORY_MODE_LABELS[item.inventory_mode] || 'Híbrido'}
                           </span>
                         </div>
                       </div>
@@ -520,17 +517,15 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                           aria-label={`Diminuir preparados de ${item.name}`}
                           onClick={() => adjustPrepared(item, -1)}
                         >
-                          −
+                          <MinusIcon size={13} />
                         </button>
-                        <span style={{ fontWeight: 700, minWidth: 20, textAlign: 'center' }}>
-                          {Number(item.prepared_quantity || 0)}
-                        </span>
+                        <span className="qty-value">{Number(item.prepared_quantity || 0)}</span>
                         <button
                           type="button"
                           aria-label={`Aumentar preparados de ${item.name}`}
                           onClick={() => adjustPrepared(item, 1)}
                         >
-                          +
+                          <PlusIcon size={13} />
                         </button>
                       </div>
                     </div>
@@ -541,7 +536,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                     ) : (
                       item.ingredients.map((ing) => (
                         <div key={ing.id} className="muted">
-                          • {ing.quantity_required} {ing.stock_unit} de {ing.stock_name}
+                          {ing.quantity_required} {ing.stock_unit} de {ing.stock_name}
                         </div>
                       ))
                     )}
@@ -563,10 +558,10 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                           width: `${Math.max(0, Math.min(100, Number(item.currentMarginPct)))}%`,
                           background:
                             Number(item.currentMarginPct) >= Number(item.target_margin_pct)
-                              ? '#16a34a'
+                              ? 'var(--green)'
                               : Number(item.currentMarginPct) >= Number(item.target_margin_pct) - 10
-                              ? '#d97706'
-                              : '#dc2626',
+                              ? 'var(--gold)'
+                              : 'var(--red)',
                         }}
                       />
                     </div>
@@ -577,15 +572,24 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                   <td>
                     <div className="flex-gap">
                       <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => toggleAvailability(item)}
                       >
                         {item.available ? 'Pausar' : 'Ativar'}
                       </button>
-                      <button className="btn btn-secondary btn-sm" onClick={() => startEdit(item)}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => startEdit(item)}
+                      >
                         Editar
                       </button>
-                      <button className="btn btn-danger btn-sm" onClick={() => handleDelete(item)}>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => handleDelete(item)}
+                      >
                         Excluir
                       </button>
                     </div>

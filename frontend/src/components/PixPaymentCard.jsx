@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { formatBRL } from '../utils/format.js';
+import { CheckIcon, CopyIcon } from './Icons.jsx';
 
 export function PixPaymentCard({
   pix,
@@ -10,6 +11,16 @@ export function PixPaymentCard({
 }) {
   const [copiedPayload, setCopiedPayload] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
+  const timersRef = useRef([]);
+
+  useEffect(() => {
+    return () => {
+      for (const id of timersRef.current) {
+        window.clearTimeout(id);
+      }
+      timersRef.current = [];
+    };
+  }, []);
 
   if (!pix?.payload) return null;
 
@@ -18,100 +29,56 @@ export function PixPaymentCard({
       await navigator.clipboard.writeText(text);
       onDone(true);
       if (showToast) showToast(successMsg, 'success');
-      window.setTimeout(() => onDone(false), 3000);
+      const id = window.setTimeout(() => onDone(false), 3000);
+      timersRef.current.push(id);
     } catch {
-      if (showToast) showToast('Selecione e copie o texto manualmente.', 'info');
+      if (showToast) showToast('Selecione e copie o código manualmente.', 'info');
     }
   }
 
   return (
-    <div
-      style={{
-        marginTop: compact ? 8 : 16,
-        padding: compact ? 14 : 18,
-        borderRadius: 14,
-        border: '1.5px solid #16a34a',
-        background: compact ? '#f0fdf4' : '#ffffff',
-        display: 'grid',
-        gridTemplateColumns: compact ? '1fr' : 'repeat(auto-fit, minmax(220px, 1fr))',
-        gap: compact ? 12 : 18,
-        alignItems: 'center',
-      }}
-    >
-      <div style={{ textAlign: 'center' }}>
+    <div className={`pix-card ${compact ? 'pix-card-compact' : ''}`}>
+      <div className="pix-qr-box">
         {pix.qrCodeDataUrl && (
           <img
             src={pix.qrCodeDataUrl}
             alt="QR Code PIX"
-            style={{
-              width: compact ? 168 : 210,
-              height: compact ? 168 : 210,
-              borderRadius: 12,
-              border: '1px solid var(--border)',
-              background: '#fff',
-            }}
+            className="pix-qr-img"
           />
         )}
-        <div className="muted" style={{ marginTop: 4, fontSize: '0.78rem' }}>
-          Escaneie com o app do seu banco
+        <div className="muted" style={{ marginTop: 6, fontSize: '0.78rem' }}>
+          Escaneie com o aplicativo do seu banco
         </div>
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
         <div>
-          <span className="badge badge-green">⚡ PIX Gerado Automaticamente</span>
-          <h3 style={{ marginTop: 6, fontSize: compact ? '0.96rem' : '1.1rem' }}>{title}</h3>
-          <div
-            style={{
-              fontSize: compact ? '1.18rem' : '1.35rem',
-              fontWeight: 800,
-              color: 'var(--green)',
-              marginTop: 2,
-            }}
-          >
-            {formatBRL(pix.amount)}
-          </div>
-          <div className="muted" style={{ fontSize: '0.8rem' }}>
-            Recebedor: <strong>{pix.merchantName}</strong>
-            {pix.txid && pix.txid !== 'SACOLA' ? ` • ID: ${pix.txid}` : ''}
+          <span className="badge badge-green">PIX gerado automaticamente</span>
+          <h3 style={{ marginTop: 8, fontSize: compact ? '1.1rem' : '1.25rem' }}>{title}</h3>
+          <div className="pix-amount">{formatBRL(pix.amount)}</div>
+          <div className="muted" style={{ fontSize: '0.82rem', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <span>
+              Recebedor: <strong>{pix.merchantName}</strong>
+            </span>
+            {pix.txid && pix.txid !== 'SACOLA' && (
+              <span>ID {pix.txid}</span>
+            )}
           </div>
         </div>
 
         {showKey && pix.pixKey && (
-          <div
-            style={{
-              background: '#f0fdf4',
-              border: '1px dashed #16a34a',
-              borderRadius: 10,
-              padding: '8px 10px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 8,
-              flexWrap: 'wrap',
-            }}
-          >
+          <div className="pix-key-box">
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--green)' }}>
-                CHAVE PIX
-              </div>
-              <div
-                style={{
-                  fontWeight: 700,
-                  fontSize: '0.9rem',
-                  fontFamily: 'monospace',
-                  wordBreak: 'break-all',
-                }}
-              >
-                {pix.pixKey}
-              </div>
+              <div className="pix-key-label">Chave PIX</div>
+              <div className="pix-key-value">{pix.pixKey}</div>
             </div>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => copyText(pix.pixKey, setCopiedKey, 'Chave PIX copiada!')}
             >
-              {copiedKey ? '✓ Copiada' : 'Copiar Chave'}
+              {copiedKey ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+              {copiedKey ? 'Copiada' : 'Copiar chave'}
             </button>
           </div>
         )}
@@ -121,8 +88,7 @@ export function PixPaymentCard({
           <textarea
             readOnly
             rows={compact ? 2 : 3}
-            className="input"
-            style={{ fontSize: '0.76rem', fontFamily: 'monospace', wordBreak: 'break-all' }}
+            className="input pix-payload-input"
             value={pix.payload}
             onFocus={(e) => e.target.select()}
           />
@@ -133,7 +99,8 @@ export function PixPaymentCard({
           className="btn btn-success btn-sm"
           onClick={() => copyText(pix.payload, setCopiedPayload, 'Código PIX Copia e Cola copiado!')}
         >
-          {copiedPayload ? '✓ Código PIX Copiado!' : '📋 Copiar Código PIX'}
+          {copiedPayload ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
+          {copiedPayload ? 'Código PIX copiado' : 'Copiar código PIX'}
         </button>
       </div>
     </div>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../api/client.js';
+import { QrCodeIcon } from '../Icons.jsx';
 import { PixPaymentCard } from '../PixPaymentCard.jsx';
 
 export function PixSettingsTab({ showToast }) {
@@ -52,7 +53,7 @@ export function PixSettingsTab({ showToast }) {
       setSaving(true);
       const res = await api.updatePixSettings(form);
       setPreview(res.preview || null);
-      showToast('Configurações de PIX salvas! Os pedidos PIX já gerarão QR Code automaticamente.', 'success');
+      showToast('Configurações de PIX salvas. Os pedidos PIX já gerarão QR Code automaticamente.', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -70,7 +71,7 @@ export function PixSettingsTab({ showToast }) {
         amount: Number(testAmount) || 25,
       });
       setPreview(res.preview);
-      showToast('Prévia do QR Code PIX atualizada!', 'success');
+      showToast('Prévia do QR Code PIX atualizada.', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -85,18 +86,19 @@ export function PixSettingsTab({ showToast }) {
       <form onSubmit={handleSave} className="card">
         <div className="flex-between" style={{ marginBottom: 14 }}>
           <div>
-            <h2>⚡ Integração Automática de Chave PIX (BR Code)</h2>
-            <p className="muted">
-              Configure a chave PIX da loja. Sempre que um cliente finalizar um pedido escolhendo{' '}
-              <strong>PIX</strong>, o sistema gera automaticamente o <strong>QR Code</strong> e o{' '}
-              <strong>PIX Copia e Cola</strong> no padrão oficial do Banco Central com o valor exato e o código do pedido.
+            <h2 className="flex-gap" style={{ fontSize: '1.6rem' }}>
+              <QrCodeIcon size={20} />
+              <span>Integração automática de chave PIX</span>
+            </h2>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Configure a chave PIX da loja. Quando o cliente escolher <strong>PIX</strong>, o sistema gera automaticamente o <strong>QR Code</strong> e o <strong>PIX Copia e Cola</strong> no padrão oficial do Banco Central com o valor exato do pedido.
             </p>
           </div>
         </div>
 
         <div className="form-grid">
           <div className="field">
-            <label>Tipo de Chave PIX *</label>
+            <label>Tipo de chave PIX *</label>
             <select
               className="input"
               value={form.pixKeyType}
@@ -105,8 +107,8 @@ export function PixSettingsTab({ showToast }) {
               <option value="CPF">CPF</option>
               <option value="CNPJ">CNPJ</option>
               <option value="EMAIL">E-mail</option>
-              <option value="TELEFONE">Telefone (Celular)</option>
-              <option value="ALEATORIA">Chave Aleatória (EVP)</option>
+              <option value="TELEFONE">Telefone (celular)</option>
+              <option value="ALEATORIA">Chave aleatória (EVP)</option>
             </select>
           </div>
 
@@ -132,7 +134,7 @@ export function PixSettingsTab({ showToast }) {
           </div>
 
           <div className="field">
-            <label>Nome do Recebedor (máx. 25 caracteres) *</label>
+            <label>Nome do recebedor (máx. 25 caracteres) *</label>
             <input
               className="input"
               maxLength={25}
@@ -144,7 +146,7 @@ export function PixSettingsTab({ showToast }) {
           </div>
 
           <div className="field">
-            <label>Cidade do Recebedor (máx. 15 caracteres) *</label>
+            <label>Cidade do recebedor (máx. 15 caracteres) *</label>
             <input
               className="input"
               maxLength={15}
@@ -157,7 +159,7 @@ export function PixSettingsTab({ showToast }) {
         </div>
 
         <div className="flex-between" style={{ marginTop: 16 }}>
-          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.9rem' }}>
+          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.88rem' }}>
             <input
               type="checkbox"
               checked={form.pixEnabled}
@@ -167,30 +169,32 @@ export function PixSettingsTab({ showToast }) {
           </label>
 
           <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? 'Salvando...' : 'Salvar Chave PIX'}
+            {saving ? 'Salvando...' : 'Salvar chave PIX'}
           </button>
         </div>
       </form>
 
-      {/* Teste / Prévia do PIX Gerado */}
       <div className="card">
         <div className="flex-between">
           <div>
-            <h3>Testar Geração Automática de PIX</h3>
-            <p className="muted">Simule um valor e escaneie com o app do seu banco para validar sua chave.</p>
+            <h3 style={{ fontSize: '1.35rem' }}>Testar geração automática de PIX</h3>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Simule um valor e escaneie com o aplicativo do seu banco para validar sua chave.
+            </p>
           </div>
           <div className="flex-gap">
             <input
               type="number"
               step="0.01"
               min="0.01"
+              aria-label="Valor de teste para prévia PIX"
               className="input"
               style={{ width: 120 }}
               value={testAmount}
               onChange={(e) => setTestAmount(e.target.value)}
             />
             <button type="button" className="btn btn-secondary" onClick={handleGeneratePreview}>
-              Gerar Prévia
+              Gerar prévia
             </button>
           </div>
         </div>
@@ -198,7 +202,7 @@ export function PixSettingsTab({ showToast }) {
         {preview && (
           <PixPaymentCard
             pix={preview}
-            title="Prévia de Cobrança PIX"
+            title="Prévia de cobrança PIX"
             showToast={showToast}
           />
         )}

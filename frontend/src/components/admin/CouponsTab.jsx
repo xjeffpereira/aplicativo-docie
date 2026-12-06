@@ -55,10 +55,10 @@ export function CouponsTab({ coupons, onReload, showToast }) {
 
       if (editingId) {
         await api.updateCoupon(editingId, payload);
-        showToast('Cupom atualizado!', 'success');
+        showToast('Cupom atualizado.', 'success');
       } else {
         await api.createCoupon(payload);
-        showToast('Cupom cadastrado!', 'success');
+        showToast('Cupom cadastrado.', 'success');
       }
       resetForm();
       await onReload();
@@ -95,21 +95,23 @@ export function CouponsTab({ coupons, onReload, showToast }) {
       <form onSubmit={handleSubmit} className="card">
         <div className="flex-between" style={{ marginBottom: 14 }}>
           <div>
-            <h2>{editingId ? 'Editar Cupom' : 'Cadastrar Cupom de Desconto'}</h2>
-            <p className="muted">
-              Os cupons criados aqui podem ser aplicados diretamente pelo cliente no carrinho de pedidos.
+            <h2 style={{ fontSize: '1.55rem' }}>
+              {editingId ? 'Editar cupom' : 'Cadastrar cupom de desconto'}
+            </h2>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Os cupons criados aqui podem ser aplicados diretamente pelo cliente na sacola.
             </p>
           </div>
           {editingId && (
-            <button type="button" className="btn btn-secondary" onClick={resetForm}>
-              Cancelar Edição
+            <button type="button" className="btn btn-secondary btn-sm" onClick={resetForm}>
+              Cancelar edição
             </button>
           )}
         </div>
 
         <div className="form-grid">
           <div className="field">
-            <label>Código do Cupom *</label>
+            <label>Código do cupom *</label>
             <input
               className="input"
               style={{ textTransform: 'uppercase' }}
@@ -120,18 +122,18 @@ export function CouponsTab({ coupons, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Tipo de Desconto</label>
+            <label>Tipo de desconto</label>
             <select
               className="input"
               value={form.discountType}
               onChange={(e) => setForm({ ...form, discountType: e.target.value })}
             >
               <option value="PERCENT">Percentual (%)</option>
-              <option value="FIXED">Valor Fixo (R$)</option>
+              <option value="FIXED">Valor fixo (R$)</option>
             </select>
           </div>
           <div className="field">
-            <label>Valor do Desconto *</label>
+            <label>Valor do desconto *</label>
             <input
               type="number"
               step="0.01"
@@ -143,7 +145,7 @@ export function CouponsTab({ coupons, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Pedido Mínimo (R$)</label>
+            <label>Pedido mínimo (R$)</label>
             <input
               type="number"
               step="0.01"
@@ -154,7 +156,7 @@ export function CouponsTab({ coupons, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Teto de Desconto (R$ p/ %)</label>
+            <label>Teto de desconto (R$ para %)</label>
             <input
               type="number"
               step="0.01"
@@ -166,7 +168,7 @@ export function CouponsTab({ coupons, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Limite Máximo de Usos</label>
+            <label>Limite máximo de usos</label>
             <input
               type="number"
               min="1"
@@ -177,7 +179,7 @@ export function CouponsTab({ coupons, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Validade (Opcional)</label>
+            <label>Validade (opcional)</label>
             <input
               type="datetime-local"
               className="input"
@@ -197,7 +199,7 @@ export function CouponsTab({ coupons, onReload, showToast }) {
         </div>
 
         <div className="flex-between" style={{ marginTop: 14 }}>
-          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.9rem' }}>
+          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.88rem' }}>
             <input
               type="checkbox"
               checked={form.active}
@@ -206,13 +208,13 @@ export function CouponsTab({ coupons, onReload, showToast }) {
             Cupom ativo
           </label>
           <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? 'Salvando...' : editingId ? 'Salvar Cupom' : 'Cadastrar Cupom'}
+            {saving ? 'Salvando...' : editingId ? 'Salvar cupom' : 'Cadastrar cupom'}
           </button>
         </div>
       </form>
 
       <div className="card">
-        <h2 style={{ marginBottom: 14 }}>Cupons Cadastrados</h2>
+        <h2 style={{ marginBottom: 14, fontSize: '1.55rem' }}>Cupons cadastrados</h2>
         <div className="table-wrap">
           <table>
             <thead>
@@ -259,15 +261,24 @@ export function CouponsTab({ coupons, onReload, showToast }) {
                   <td>
                     <div className="flex-gap">
                       <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => toggleActive(c)}
                       >
                         {c.active ? 'Desativar' : 'Ativar'}
                       </button>
-                      <button className="btn btn-secondary btn-sm" onClick={() => startEdit(c)}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => startEdit(c)}
+                      >
                         Editar
                       </button>
-                      <button className="btn btn-danger btn-sm" onClick={() => handleDelete(c)}>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => handleDelete(c)}
+                      >
                         Excluir
                       </button>
                     </div>

@@ -27,7 +27,7 @@ export function SuggestionsTab({ suggestions, onReload, showToast }) {
     const finalPrice = override ? Number(override) : Number(sug.suggested_sale_price);
     try {
       await api.applySuggestion(sug.id, finalPrice);
-      showToast(`Preço de "${sug.menu_item_name}" atualizado para ${formatBRL(finalPrice)}!`, 'success');
+      showToast(`Preço de "${sug.menu_item_name}" atualizado para ${formatBRL(finalPrice)}.`, 'success');
       await onReload();
     } catch (err) {
       showToast(err.message, 'error');
@@ -48,13 +48,13 @@ export function SuggestionsTab({ suggestions, onReload, showToast }) {
     <div className="card">
       <div className="flex-between" style={{ marginBottom: 16 }}>
         <div>
-          <h2>Sugestões de Alteração de Valor do Cardápio</h2>
-          <p className="muted">
-            Geradas automaticamente quando um produto do estoque entra em promoção na rede ou tem alteração de custo.
+          <h2 style={{ fontSize: '1.6rem' }}>Sugestões de alteração de preço</h2>
+          <p className="muted" style={{ margin: '4px 0 0' }}>
+            Geradas automaticamente quando um insumo do estoque entra em promoção na rede ou tem alteração de custo.
           </p>
         </div>
-        <button className="btn btn-primary" disabled={scanning} onClick={handleScan}>
-          {scanning ? 'Analisando margens...' : 'Analisar Custos & Margens Agora'}
+        <button type="button" className="btn btn-primary" disabled={scanning} onClick={handleScan}>
+          {scanning ? 'Analisando margens...' : 'Analisar custos e margens'}
         </button>
       </div>
 
@@ -67,10 +67,10 @@ export function SuggestionsTab({ suggestions, onReload, showToast }) {
           <table>
             <thead>
               <tr>
-                <th>Produto do Cardápio</th>
-                <th>Tipo & Motivo</th>
-                <th>Custo Anterior → Novo</th>
-                <th>Preço Atual → Sugerido</th>
+                <th>Produto do cardápio</th>
+                <th>Tipo e motivo</th>
+                <th>Custo anterior e novo</th>
+                <th>Preço atual e sugerido</th>
                 <th>Ação</th>
               </tr>
             </thead>
@@ -95,7 +95,8 @@ export function SuggestionsTab({ suggestions, onReload, showToast }) {
                     </td>
                     <td>
                       <div>
-                        {formatBRL(sug.previous_cost)} → <strong>{formatBRL(sug.new_cost)}</strong>
+                        De {formatBRL(sug.previous_cost)} para{' '}
+                        <strong>{formatBRL(sug.new_cost)}</strong>
                       </div>
                     </td>
                     <td>
@@ -105,7 +106,7 @@ export function SuggestionsTab({ suggestions, onReload, showToast }) {
                       <div
                         style={{
                           color: Number(sug.price_diff) > 0 ? 'var(--red)' : 'var(--green)',
-                          fontWeight: 700,
+                          fontWeight: 600,
                         }}
                       >
                         Sugerido: {formatBRL(sug.suggested_sale_price)} ({Number(sug.price_diff) > 0 ? '+' : ''}
@@ -126,12 +127,14 @@ export function SuggestionsTab({ suggestions, onReload, showToast }) {
                     <td>
                       <div className="flex-gap">
                         <button
+                          type="button"
                           className="btn btn-success btn-sm"
                           onClick={() => handleApply(sug)}
                         >
-                          Aplicar Preço
+                          Aplicar preço
                         </button>
                         <button
+                          type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => handleDismiss(sug)}
                         >

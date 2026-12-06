@@ -1,6 +1,7 @@
 {
   "name": "docie-gestao-pedidos",
   "version": "1.0.0",
+  "type": "module",
   "private": true,
   "description": "Aplicativo web de gestão de pedidos, controle de estoque com busca automática de preços na rede, sugestões de preço do cardápio, área de atendimento por bairro e cupons.",
   "scripts": {
@@ -12,6 +13,9 @@
     "dev:frontend": "pnpm --filter ./frontend dev",
     "build": "pnpm --filter ./frontend build",
     "test": "pnpm --filter ./backend test",
+    "cf:build": "pnpm build && node scripts/build-cloudflare.mjs",
+    "cf:check": "pnpm cf:build && cf deploy --prebuilt --dry-run",
+    "cf:deploy": "pnpm cf:build && cf deploy --prebuilt",
     "firebase:login": "pnpm dlx firebase-tools@latest login",
     "firebase:emulate": "pnpm dlx firebase-tools@latest emulators:start --only hosting",
     "firebase:deploy": "pnpm build && pnpm dlx firebase-tools@latest deploy --only hosting"
@@ -19,5 +23,9 @@
   "dependencies": {
     "@neon/config": "^1.14.16",
     "@neon/env": "^2.1.19"
+  },
+  "devDependencies": {
+    "cf": "1.0.0-rc.7",
+    "esbuild": "^0.28.2"
   }
 }

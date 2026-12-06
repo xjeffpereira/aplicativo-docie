@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
 import { withTransaction } from '../db/pool.js';
+import {
+  enqueueAvailabilitySyncForMenuItems,
+  recalculateStockImpact,
+} from './channels/sharedInventoryService.js';
 import { roundCurrency, validateAndCalculateCoupon } from './couponService.js';
 import { generatePixCharge, getStorePixSettings } from './pixService.js';
 
@@ -140,9 +144,10 @@ export async function quoteOrder(db, { items, serviceAreaId, couponCode }) {
 /**
  * Deduct or return stock items based on ordered menu items' recipes.
  */
-async function adjustStockForOrder(client, orderId, orderItems, direction = 'DEDUCT') {
+export async function adjustStockForOrder(client, orderId, orderItems, direction = 'DEDUCT') {
   const factor = direction === 'DEDUCT' ? -1 : 1;
   const movementType = direction === 'DEDUCT' ? 'ORDER_DEDUCTION' : 'ORDER_RETURN';
+  const touchedStockIds = new Set();
 
   for (const item of orderItems) {
     if (!item.menu_item_id) continue;
@@ -165,6 +170,7 @@ async function adjustStockForOrder(client, orderId, orderItems, direction = 'DED
     );
 
     for (const ing of ingredients) {
+      touchedStockIds.add(ing.stock_item_id);
       const delta = Number(ing.quantity_required) * Number(item.quantity) * factor;
       await client.query(
         `UPDATE stock_items
@@ -186,6 +192,8 @@ async function adjustStockForOrder(client, orderId, orderItems, direction = 'DED
       );
     }
   }
+
+  return { touchedStockIds: [...touchedStockIds] };
 }
 
 /**
@@ -222,6 +230,13 @@ export async function createOrder(db, payload) {
   }
 
   return withTransaction(db, async (client) => {
+    const requestedMenuIds = [...new Set(items.map((i) => Number(i.menuItemId)).filter(Boolean))];
+    if (requestedMenuIds.length > 0) {
+      await client.query(`SELECT id FROM menu_items WHERE id = ANY($1::int[]) FOR UPDATE`, [
+        requestedMenuIds,
+      ]);
+    }
+
     const quote = await quoteOrder(client, { items, serviceAreaId, couponCode });
 
     if (couponCode && couponCode.trim() && quote.couponError) {
@@ -306,7 +321,12 @@ export async function createOrder(db, payload) {
       );
     }
 
-    await adjustStockForOrder(client, order.id, insertedItems, 'DEDUCT');
+    const { touchedStockIds } = await adjustStockForOrder(client, order.id, insertedItems, 'DEDUCT');
+    await enqueueAvailabilitySyncForMenuItems(
+      client,
+      insertedItems.map((i) => i.menu_item_id)
+    );
+    await recalculateStockImpact(client, touchedStockIds);
 
     return {
       ...order,
@@ -342,12 +362,13 @@ export async function updateOrderStatus(db, orderId, newStatus) {
     );
 
     let stockDeducted = order.stock_deducted;
+    let touchedStockIds = [];
 
     if (newStatus === 'CANCELADO' && order.stock_deducted) {
-      await adjustStockForOrder(client, order.id, orderItems, 'RETURN');
+      ({ touchedStockIds } = await adjustStockForOrder(client, order.id, orderItems, 'RETURN'));
       stockDeducted = false;
     } else if (order.status === 'CANCELADO' && newStatus !== 'CANCELADO' && !order.stock_deducted) {
-      await adjustStockForOrder(client, order.id, orderItems, 'DEDUCT');
+      ({ touchedStockIds } = await adjustStockForOrder(client, order.id, orderItems, 'DEDUCT'));
       stockDeducted = true;
     }
 
@@ -358,6 +379,12 @@ export async function updateOrderStatus(db, orderId, newStatus) {
        RETURNING *`,
       [newStatus, stockDeducted, order.id]
     );
+
+    await enqueueAvailabilitySyncForMenuItems(
+      client,
+      orderItems.map((i) => i.menu_item_id)
+    );
+    await recalculateStockImpact(client, touchedStockIds);
 
     return {
       ...updated[0],

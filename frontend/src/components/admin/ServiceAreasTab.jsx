@@ -57,7 +57,7 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
       showToast(
         val === null
           ? `Entrega grátis removida em ${res.updatedCount} bairro(s).`
-          : `Entrega grátis acima de ${formatBRL(val)} aplicada em ${res.updatedCount} bairro(s)!`,
+          : `Entrega grátis acima de ${formatBRL(val)} aplicada em ${res.updatedCount} bairro(s).`,
         'success'
       );
       await onReload();
@@ -82,10 +82,10 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
 
       if (editingId) {
         await api.updateServiceArea(editingId, payload);
-        showToast('Área de atendimento atualizada!', 'success');
+        showToast('Área de atendimento atualizada.', 'success');
       } else {
         await api.createServiceArea(payload);
-        showToast('Bairro adicionado à área de atendimento!', 'success');
+        showToast('Bairro adicionado à área de atendimento.', 'success');
       }
       resetForm();
       await onReload();
@@ -122,22 +122,17 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* Configuração rápida de Valor Mínimo para Entrega Grátis */}
-      <form
-        onSubmit={handleApplyGlobalFreeDelivery}
-        className="card"
-        style={{ borderColor: 'var(--green)', background: '#f0fdf4' }}
-      >
+      <form onSubmit={handleApplyGlobalFreeDelivery} className="card free-delivery-card">
         <div className="flex-between" style={{ marginBottom: 12 }}>
           <div>
-            <h2>🎁 Valor Mínimo para Entrega Grátis</h2>
-            <p className="muted">
-              Selecione um valor mínimo padrão para liberar <strong>Entrega Grátis</strong> automaticamente na sacola do cliente (você ainda pode personalizar por bairro abaixo).
+            <h2 style={{ fontSize: '1.55rem' }}>Valor mínimo para entrega grátis</h2>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Defina um valor padrão para liberar <strong>entrega grátis</strong> na sacola do cliente, com opção de ajuste por bairro abaixo.
             </p>
           </div>
         </div>
 
-        <div className="flex-gap" style={{ marginBottom: 12 }}>
+        <div className="flex-gap" style={{ marginBottom: 14 }}>
           {FREE_DELIVERY_PRESETS.map((preset) => (
             <button
               key={preset.label}
@@ -161,11 +156,14 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
                 className="input"
                 value={globalFreeMin}
                 onChange={(e) => setGlobalFreeMin(e.target.value)}
-                placeholder="Deixe vazio p/ desativar"
+                placeholder="Deixe vazio para desativar"
               />
             </div>
 
-            <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.86rem', marginTop: 18 }}>
+            <label
+              className="flex-gap"
+              style={{ cursor: 'pointer', fontSize: '0.86rem', marginTop: 18 }}
+            >
               <input
                 type="checkbox"
                 checked={onlyActiveAreas}
@@ -176,23 +174,24 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
           </div>
 
           <button type="submit" className="btn btn-success" disabled={applyingGlobal}>
-            {applyingGlobal ? 'Aplicando...' : 'Aplicar Valor de Entrega Grátis'}
+            {applyingGlobal ? 'Aplicando...' : 'Aplicar valor de entrega grátis'}
           </button>
         </div>
       </form>
 
-      {/* Cadastro / Edição individual por bairro */}
       <form onSubmit={handleSubmit} className="card">
         <div className="flex-between" style={{ marginBottom: 14 }}>
           <div>
-            <h2>{editingId ? 'Editar Bairro / Entrega' : 'Definir Área de Atendimento por Bairro'}</h2>
-            <p className="muted">
-              Defina os bairros atendidos, a taxa de entrega calculada na sacola e a regra opcional de entrega grátis.
+            <h2 style={{ fontSize: '1.55rem' }}>
+              {editingId ? 'Editar bairro de entrega' : 'Definir área de atendimento por bairro'}
+            </h2>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Configure os bairros atendidos, taxa de entrega calculada na sacola e regra opcional de frete grátis.
             </p>
           </div>
           {editingId && (
-            <button type="button" className="btn btn-secondary" onClick={resetForm}>
-              Cancelar Edição
+            <button type="button" className="btn btn-secondary btn-sm" onClick={resetForm}>
+              Cancelar edição
             </button>
           )}
         </div>
@@ -217,7 +216,7 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Taxa de Entrega (R$) *</label>
+            <label>Taxa de entrega (R$) *</label>
             <input
               type="number"
               step="0.01"
@@ -229,7 +228,7 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Entrega Grátis a partir de (R$)</label>
+            <label>Entrega grátis a partir de (R$)</label>
             <input
               type="number"
               step="0.01"
@@ -241,7 +240,7 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Tempo Estimado (min)</label>
+            <label>Tempo estimado (min)</label>
             <input
               type="number"
               min="5"
@@ -262,7 +261,7 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
         </div>
 
         <div className="flex-between" style={{ marginTop: 14 }}>
-          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.9rem' }}>
+          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.88rem' }}>
             <input
               type="checkbox"
               checked={form.active}
@@ -271,21 +270,20 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
             Bairro ativo para pedidos
           </label>
           <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? 'Salvando...' : editingId ? 'Salvar Bairro' : 'Cadastrar Bairro'}
+            {saving ? 'Salvando...' : editingId ? 'Salvar bairro' : 'Cadastrar bairro'}
           </button>
         </div>
       </form>
 
-      {/* Tabela de Bairros */}
       <div className="card">
-        <h2 style={{ marginBottom: 14 }}>Bairros Cadastrados</h2>
+        <h2 style={{ marginBottom: 14, fontSize: '1.55rem' }}>Bairros cadastrados</h2>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Bairro / Cidade</th>
-                <th>Taxa de Entrega</th>
-                <th>Entrega Grátis</th>
+                <th>Bairro e cidade</th>
+                <th>Taxa de entrega</th>
+                <th>Entrega grátis</th>
                 <th>Prazo</th>
                 <th>Status</th>
                 <th>Ações</th>
@@ -315,15 +313,24 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
                   <td>
                     <div className="flex-gap">
                       <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => toggleActive(area)}
                       >
                         {area.active ? 'Desativar' : 'Ativar'}
                       </button>
-                      <button className="btn btn-secondary btn-sm" onClick={() => startEdit(area)}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => startEdit(area)}
+                      >
                         Editar
                       </button>
-                      <button className="btn btn-danger btn-sm" onClick={() => handleDelete(area)}>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => handleDelete(area)}
+                      >
                         Excluir
                       </button>
                     </div>

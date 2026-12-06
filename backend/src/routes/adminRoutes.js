@@ -6,8 +6,21 @@ import { Router } from 'express';
 import { withTransaction } from '../db/pool.js';
 import { requireAdmin } from '../middleware/authMiddleware.js';
 import { roundCurrency } from '../services/couponService.js';
+import {
+  listIntegrations,
+  propagateOrderStatusToChannel,
+  simulateSandboxOrder,
+  syncChannelNow,
+  updateIntegration,
+} from '../services/channels/channelSyncService.js';
+import {
+  INVENTORY_MODES,
+  enqueueAvailabilitySyncForMenuItems,
+  recalculateStockImpact,
+} from '../services/channels/sharedInventoryService.js';
 import { updateOrderStatus } from '../services/orderService.js';
 import { generatePixCharge, getStorePixSettings } from '../services/pixService.js';
+import { getPublicStoreProfile, updateStoreProfile } from '../services/storeProfileService.js';
 import {
   checkAndSaveStockItemPrice,
   normalizeMarketplaces,
@@ -21,11 +34,19 @@ import {
   generateSuggestionsForStockChange,
 } from '../services/pricingSuggestionService.js';
 
+function resolveFallbackUploadsDir() {
+  try {
+    return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'uploads');
+  } catch {
+    return '/tmp/docie-uploads';
+  }
+}
+
 export function createAdminRouter(db, options = {}) {
   const router = Router();
   const fetcher = options.fetcher || globalThis.fetch;
-  const uploadsDir =
-    options.uploadsDir || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'uploads');
+  const disableLocalUploads = Boolean(options.disableLocalUploads);
+  const uploadsDir = options.uploadsDir || resolveFallbackUploadsDir();
 
   router.use(requireAdmin);
 
@@ -60,11 +81,13 @@ export function createAdminRouter(db, options = {}) {
       const ext = extMap[mime] || 'jpg';
       const filename = `menu-${crypto.randomBytes(8).toString('hex')}.${ext}`;
 
-      try {
-        await fs.mkdir(uploadsDir, { recursive: true });
-        await fs.writeFile(path.join(uploadsDir, filename), buffer);
-      } catch {
-        // Ignore read-only/ephemeral disk errors; image is persisted in PostgreSQL below
+      if (!disableLocalUploads) {
+        try {
+          await fs.mkdir(uploadsDir, { recursive: true });
+          await fs.writeFile(path.join(uploadsDir, filename), buffer);
+        } catch {
+          // Ignore read-only/ephemeral disk errors; image is persisted in PostgreSQL below
+        }
       }
 
       await db.query(
@@ -173,7 +196,8 @@ export function createAdminRouter(db, options = {}) {
       const orderId = Number(req.params.id);
       const { status } = req.body || {};
       const order = await updateOrderStatus(db, orderId, status);
-      res.json({ order });
+      const channelSync = await propagateOrderStatusToChannel(db, order, status, fetcher);
+      res.json({ order, channelSync });
     } catch (err) {
       next(err);
     }
@@ -383,6 +407,7 @@ export function createAdminRouter(db, options = {}) {
         return rows[0];
       });
 
+      await recalculateStockImpact(db, [id]);
       res.json({ item: result });
     } catch (err) {
       next(err);
@@ -559,6 +584,7 @@ export function createAdminRouter(db, options = {}) {
         salePrice,
         targetMarginPct = 60,
         preparedQuantity = 0,
+        inventoryMode = 'HYBRID',
         imageUrl,
         available = true,
         featured = false,
@@ -569,10 +595,14 @@ export function createAdminRouter(db, options = {}) {
         return res.status(400).json({ error: 'Nome e preço de venda válido são obrigatórios.' });
       }
 
+      const cleanInventoryMode = INVENTORY_MODES.includes(String(inventoryMode).toUpperCase())
+        ? String(inventoryMode).toUpperCase()
+        : 'HYBRID';
+
       const created = await withTransaction(db, async (client) => {
         const { rows } = await client.query(
-          `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, prepared_quantity, image_url, available, featured)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+          `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, prepared_quantity, inventory_mode, image_url, available, featured)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
            RETURNING *`,
           [
             name.trim(),
@@ -581,6 +611,7 @@ export function createAdminRouter(db, options = {}) {
             roundCurrency(salePrice),
             Number(targetMarginPct),
             Math.max(0, Math.round(Number(preparedQuantity) || 0)),
+            cleanInventoryMode,
             imageUrl?.trim() || null,
             Boolean(available),
             Boolean(featured),
@@ -601,6 +632,7 @@ export function createAdminRouter(db, options = {}) {
       });
 
       const cost = await calculateMenuItemCost(db, created.id);
+      await enqueueAvailabilitySyncForMenuItems(db, [created.id]);
       res.status(201).json({ item: { ...created, calculatedCost: cost } });
     } catch (err) {
       next(err);
@@ -623,11 +655,16 @@ export function createAdminRouter(db, options = {}) {
         salePrice = existing.sale_price,
         targetMarginPct = existing.target_margin_pct,
         preparedQuantity = existing.prepared_quantity,
+        inventoryMode = existing.inventory_mode || 'HYBRID',
         imageUrl = existing.image_url,
         available = existing.available,
         featured = existing.featured,
         ingredients,
       } = req.body || {};
+
+      const cleanInventoryMode = INVENTORY_MODES.includes(String(inventoryMode).toUpperCase())
+        ? String(inventoryMode).toUpperCase()
+        : 'HYBRID';
 
       const updated = await withTransaction(db, async (client) => {
         const { rows } = await client.query(
@@ -638,11 +675,12 @@ export function createAdminRouter(db, options = {}) {
                sale_price = $4,
                target_margin_pct = $5,
                prepared_quantity = $6,
-               image_url = $7,
-               available = $8,
-               featured = $9,
+               inventory_mode = $7,
+               image_url = $8,
+               available = $9,
+               featured = $10,
                updated_at = NOW()
-           WHERE id = $10
+           WHERE id = $11
            RETURNING *`,
           [
             name.trim(),
@@ -651,6 +689,7 @@ export function createAdminRouter(db, options = {}) {
             roundCurrency(salePrice),
             Number(targetMarginPct),
             Math.max(0, Math.round(Number(preparedQuantity) || 0)),
+            cleanInventoryMode,
             imageUrl?.trim() || null,
             Boolean(available),
             Boolean(featured),
@@ -674,6 +713,7 @@ export function createAdminRouter(db, options = {}) {
       });
 
       const cost = await calculateMenuItemCost(db, updated.id);
+      await enqueueAvailabilitySyncForMenuItems(db, [updated.id]);
       res.json({ item: { ...updated, calculatedCost: cost } });
     } catch (err) {
       next(err);
@@ -710,6 +750,7 @@ export function createAdminRouter(db, options = {}) {
       if (rows.length === 0) {
         return res.status(404).json({ error: 'Produto do cardápio não encontrado.' });
       }
+      await enqueueAvailabilitySyncForMenuItems(db, [id]);
       res.json({ item: rows[0] });
     } catch (err) {
       next(err);
@@ -1130,7 +1171,7 @@ export function createAdminRouter(db, options = {}) {
   router.put('/settings/pix', async (req, res, next) => {
     try {
       const {
-        storeName = 'Dociê Confeitaria',
+        storeName,
         pixEnabled = true,
         pixKeyType = 'EMAIL',
         pixKey = '',
@@ -1142,12 +1183,14 @@ export function createAdminRouter(db, options = {}) {
         return res.status(400).json({ error: 'Informe a chave PIX para ativar a geração automática.' });
       }
 
+      const cleanStoreName = storeName !== undefined ? String(storeName).trim() : '';
+
       const { rows } = await db.query(
         `INSERT INTO store_settings (
           id, store_name, pix_enabled, pix_key_type, pix_key, pix_merchant_name, pix_merchant_city, updated_at
-        ) VALUES (1, $1, $2, $3, $4, $5, $6, NOW())
+        ) VALUES (1, COALESCE(NULLIF($1, ''), 'Dociê Confeitaria'), $2, $3, $4, $5, $6, NOW())
         ON CONFLICT (id) DO UPDATE SET
-          store_name = EXCLUDED.store_name,
+          store_name = COALESCE(NULLIF($1, ''), store_settings.store_name),
           pix_enabled = EXCLUDED.pix_enabled,
           pix_key_type = EXCLUDED.pix_key_type,
           pix_key = EXCLUDED.pix_key,
@@ -1156,7 +1199,7 @@ export function createAdminRouter(db, options = {}) {
           updated_at = NOW()
         RETURNING *`,
         [
-          String(storeName).trim() || 'Dociê Confeitaria',
+          cleanStoreName,
           Boolean(pixEnabled),
           String(pixKeyType).toUpperCase(),
           String(pixKey).trim(),
@@ -1207,6 +1250,62 @@ export function createAdminRouter(db, options = {}) {
       res.json({ preview });
     } catch (err) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- STORE PROFILE, BRANDING, LOGO & THEME ---
+  router.get('/settings/profile', async (_req, res, next) => {
+    try {
+      const profile = await getPublicStoreProfile(db);
+      res.json({ profile });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/settings/profile', async (req, res, next) => {
+    try {
+      const profile = await updateStoreProfile(db, req.body || {});
+      res.json({ profile });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- MULTICHANNEL INTEGRATIONS (iFood & Quero Delivery) ---
+  router.get('/integrations', async (_req, res, next) => {
+    try {
+      const data = await listIntegrations(db);
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/integrations/:provider', async (req, res, next) => {
+    try {
+      const integration = await updateIntegration(db, req.params.provider, req.body || {});
+      res.json({ integration });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/integrations/:provider/sync', async (req, res, next) => {
+    try {
+      const result = await syncChannelNow(db, req.params.provider, fetcher);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/integrations/:provider/simulate-order', async (req, res, next) => {
+    try {
+      const result = await simulateSandboxOrder(db, req.params.provider, req.body || {});
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
     }
   });
 

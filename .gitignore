@@ -19,6 +19,11 @@ npm-debug.log*
 pnpm-debug.log*
 firebase-debug*.log
 
+# Cloudflare
+.cloudflare/
+.cf/
+.wrangler/
+
 # Firebase cache
 .firebase/
 

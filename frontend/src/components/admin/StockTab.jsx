@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../../api/client.js';
 import { formatBRL, formatDateTime } from '../../utils/format.js';
+import { ExternalLinkIcon, PlusIcon, SearchIcon } from '../Icons.jsx';
 
 const MARKETPLACES = [
   { id: 'mercadolivre', label: 'Mercado Livre', badge: 'ML' },
@@ -43,16 +44,24 @@ export function StockTab({ stockItems, onReload, showToast }) {
   const [quotesModalItem, setQuotesModalItem] = useState(null);
   const [quotesList, setQuotesList] = useState([]);
 
-  // Radar de Busca por Prompt (Mercado Livre, Shopee, Amazon)
   const [radarPrompt, setRadarPrompt] = useState('');
   const [radarMarketplaces, setRadarMarketplaces] = useState([...ALL_MARKETPLACE_IDS]);
   const [radarStockId, setRadarStockId] = useState('');
   const [radarSearching, setRadarSearching] = useState(false);
   const [radarOutcome, setRadarOutcome] = useState(null);
 
+  useEffect(() => {
+    if (!quotesModalItem) return;
+    function handleKeyDown(e) {
+      if (e.key === 'Escape') setQuotesModalItem(null);
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [quotesModalItem]);
+
   function toggleMarketplace(list, setList, id) {
     if (list.includes(id)) {
-      if (list.length === 1) return; // keep at least one selected
+      if (list.length === 1) return;
       setList(list.filter((m) => m !== id));
     } else {
       setList([...list, id]);
@@ -88,7 +97,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
     e.preventDefault();
     const cleanPrompt = radarPrompt.trim();
     if (!cleanPrompt) {
-      showToast('Digite um prompt de busca (ex: chocolate meio amargo 1kg).', 'error');
+      showToast('Digite um termo de busca (ex: chocolate meio amargo 1kg).', 'error');
       return;
     }
 
@@ -161,7 +170,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
       networkMarketplaces: [...radarMarketplaces],
     });
     setFormOpen(true);
-    showToast('Dados preenchidos no formulário de cadastro de estoque!', 'success');
+    showToast('Dados preenchidos no formulário de cadastro de estoque.', 'success');
   }
 
   async function handleSubmit(e) {
@@ -173,13 +182,13 @@ export function StockTab({ stockItems, onReload, showToast }) {
         const sugCount = res.suggestions?.length || 0;
         showToast(
           sugCount > 0
-            ? `Insumo atualizado e ${sugCount} sugestão(ões) de preço gerada(s)!`
-            : 'Insumo atualizado!',
+            ? `Insumo atualizado e ${sugCount} sugestão(ões) de preço gerada(s).`
+            : 'Insumo atualizado.',
           'success'
         );
       } else {
         await api.createStockItem(form);
-        showToast('Produto cadastrado no estoque!', 'success');
+        showToast('Produto cadastrado no estoque.', 'success');
       }
       resetForm();
       await onReload();
@@ -203,7 +212,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
     }
     try {
       await api.addStockMovement(item.id, { movementType: type, quantity: qty });
-      showToast('Movimentação registrada!', 'success');
+      showToast('Movimentação registrada.', 'success');
       await onReload();
     } catch (err) {
       showToast(err.message, 'error');
@@ -237,7 +246,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
 
       if (res.quote?.is_promotion) {
         showToast(
-          `Promoção em ${res.quote.provider} para ${item.name}: ${formatBRL(res.quote.found_price)} (-${res.quote.discount_pct}%)!`,
+          `Promoção em ${res.quote.provider} para ${item.name}: ${formatBRL(res.quote.found_price)} (-${res.quote.discount_pct}%).`,
           'success'
         );
       } else {
@@ -277,8 +286,8 @@ export function StockTab({ stockItems, onReload, showToast }) {
       const res = await api.applyNetworkPriceToStock(item.id);
       const count = res.suggestions?.length || 0;
       showToast(
-        `Custo de "${item.name}" atualizado para ${formatBRL(item.last_network_price)}! ${
-          count > 0 ? `${count} sugestão(ões) de preço no cardápio criada(s).` : ''
+        `Custo de "${item.name}" atualizado para ${formatBRL(item.last_network_price)}. ${
+          count > 0 ? `${count} sugestão(ões) de preço criada(s).` : ''
         }`,
         'success'
       );
@@ -311,32 +320,31 @@ export function StockTab({ stockItems, onReload, showToast }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* Radar de Busca por Prompt (Mercado Livre, Shopee, Amazon) */}
-      <form onSubmit={handleRadarSearch} className="card" style={{ borderColor: 'var(--accent)' }}>
-        <div className="flex-between" style={{ marginBottom: 12 }}>
+      <form onSubmit={handleRadarSearch} className="card radar-card">
+        <div className="flex-between" style={{ marginBottom: 14 }}>
           <div>
-            <h2>🔎 Radar de Preços por Prompt</h2>
-            <p className="muted">
-              Digite o prompt do insumo/produto para consultar valores e promoções no{' '}
-              <strong>Mercado Livre</strong>, <strong>Shopee</strong> e <strong>Amazon</strong>.
+            <h2 style={{ fontSize: '1.6rem' }}>Radar de preços por busca</h2>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Consulte valores e promoções de insumos no <strong>Mercado Livre</strong>,{' '}
+              <strong>Shopee</strong> e <strong>Amazon</strong>.
             </p>
           </div>
         </div>
 
         <div className="form-grid" style={{ alignItems: 'end' }}>
-          <div className="field" style={{ gridColumn: 'span 2' }}>
-            <label>Prompt de Busca na Rede *</label>
+          <div className="field field-span-2">
+            <label>Termo de busca na rede *</label>
             <input
               className="input"
               required
               value={radarPrompt}
               onChange={(e) => setRadarPrompt(e.target.value)}
-              placeholder="Ex: chocolate meio amargo 50% 1kg, leite condensado 395g caixa..."
+              placeholder="Ex: chocolate meio amargo 50% 1kg, leite condensado 395g..."
             />
           </div>
 
           <div className="field">
-            <label>Vincular a Insumo do Estoque (Opcional)</label>
+            <label>Vincular a insumo do estoque (opcional)</label>
             <select
               className="input"
               value={radarStockId}
@@ -360,7 +368,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
           </div>
         </div>
 
-        <div className="flex-between" style={{ marginTop: 12 }}>
+        <div className="flex-between" style={{ marginTop: 14 }}>
           <div className="flex-gap">
             <span className="muted" style={{ fontWeight: 600 }}>Fontes:</span>
             {MARKETPLACES.map((mp) => (
@@ -376,15 +384,15 @@ export function StockTab({ stockItems, onReload, showToast }) {
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={radarSearching}>
-            {radarSearching ? 'Consultando marketplaces...' : '🔎 Buscar Valores na Rede'}
+            <SearchIcon size={15} />
+            {radarSearching ? 'Consultando marketplaces...' : 'Buscar valores na rede'}
           </button>
         </div>
 
-        {/* Resultados Comparativos dos Marketplaces */}
         {radarOutcome && (
           <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
-            <div className="flex-between" style={{ marginBottom: 10 }}>
-              <strong>Resultados para: "{radarOutcome.prompt}"</strong>
+            <div className="flex-between" style={{ marginBottom: 12 }}>
+              <strong>Resultados para "{radarOutcome.prompt}"</strong>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -405,20 +413,12 @@ export function StockTab({ stockItems, onReload, showToast }) {
                 return (
                   <div
                     key={r.marketplace}
-                    className="kpi-card"
-                    style={{
-                      borderColor: isBest ? 'var(--green)' : 'var(--border)',
-                      background: isBest ? '#f0fdf4' : 'var(--surface)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                    }}
+                    className={`kpi-card radar-result-card ${isBest ? 'is-best' : ''}`}
                   >
                     <div>
                       <div className="flex-between">
                         <strong>{r.provider}</strong>
-                        {isBest && <span className="badge badge-green">Melhor Preço</span>}
+                        {isBest && <span className="badge badge-green">Melhor preço</span>}
                         {!isBest && r.isPromotion && (
                           <span className="badge badge-amber">Promo -{r.discountPct}%</span>
                         )}
@@ -426,7 +426,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
 
                       {r.success ? (
                         <div style={{ marginTop: 8 }}>
-                          <div style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--ink)' }}>
+                          <div className="kpi-value" style={{ fontSize: '1.55rem' }}>
                             {formatBRL(r.foundPrice)}
                           </div>
                           {r.originalPrice && (
@@ -445,7 +445,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
                       )}
                     </div>
 
-                    <div className="flex-gap" style={{ marginTop: 6 }}>
+                    <div className="flex-gap" style={{ marginTop: 8 }}>
                       <a
                         href={r.sourceUrl || r.searchPageUrl}
                         target="_blank"
@@ -453,7 +453,8 @@ export function StockTab({ stockItems, onReload, showToast }) {
                         className="btn btn-secondary btn-sm"
                         style={{ textDecoration: 'none' }}
                       >
-                        {r.success ? 'Ver Oferta' : `Abrir ${r.provider}`}
+                        <ExternalLinkIcon size={13} />
+                        {r.success ? 'Ver oferta' : `Abrir ${r.provider}`}
                       </a>
                       {r.success && !radarOutcome.stockItemId && (
                         <button
@@ -461,7 +462,8 @@ export function StockTab({ stockItems, onReload, showToast }) {
                           className="btn btn-primary btn-sm"
                           onClick={() => prefillNewStockFromQuote(r, radarOutcome.prompt)}
                         >
-                          + Usar no Estoque
+                          <PlusIcon size={13} />
+                          Usar no estoque
                         </button>
                       )}
                     </div>
@@ -473,24 +475,25 @@ export function StockTab({ stockItems, onReload, showToast }) {
         )}
       </form>
 
-      {/* Cadastro / Edição de Insumo */}
       {formOpen && (
         <form onSubmit={handleSubmit} className="card">
           <div className="flex-between" style={{ marginBottom: 14 }}>
             <div>
-              <h2>{editingId ? 'Editar Produto no Estoque' : 'Cadastrar Produto no Estoque'}</h2>
-              <p className="muted">
-                Defina o prompt de busca e os marketplaces (Mercado Livre, Shopee, Amazon) para monitoramento automático.
+              <h2 style={{ fontSize: '1.55rem' }}>
+                {editingId ? 'Editar produto no estoque' : 'Cadastrar produto no estoque'}
+              </h2>
+              <p className="muted" style={{ margin: '4px 0 0' }}>
+                Defina o termo de busca e os marketplaces monitorados para acompanhamento automático.
               </p>
             </div>
             <button type="button" className="btn btn-secondary btn-sm" onClick={resetForm}>
-              Fechar Formulário
+              Fechar formulário
             </button>
           </div>
 
           <div className="form-grid">
             <div className="field">
-              <label>Nome do Produto / Insumo *</label>
+              <label>Nome do produto / insumo *</label>
               <input
                 className="input"
                 required
@@ -525,7 +528,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
               />
             </div>
             <div className="field">
-              <label>Quantidade Atual</label>
+              <label>Quantidade atual</label>
               <input
                 type="number"
                 step="0.001"
@@ -535,7 +538,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
               />
             </div>
             <div className="field">
-              <label>Estoque Mínimo (Alerta)</label>
+              <label>Estoque mínimo (alerta)</label>
               <input
                 type="number"
                 step="0.001"
@@ -545,7 +548,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
               />
             </div>
             <div className="field">
-              <label>Custo Unitário Atual (R$)</label>
+              <label>Custo unitário atual (R$)</label>
               <input
                 type="number"
                 step="0.01"
@@ -555,18 +558,18 @@ export function StockTab({ stockItems, onReload, showToast }) {
               />
             </div>
             <div className="field">
-              <label>Custo Referência Normal (R$)</label>
+              <label>Custo referência normal (R$)</label>
               <input
                 type="number"
                 step="0.01"
                 className="input"
                 value={form.referenceCost}
                 onChange={(e) => setForm({ ...form, referenceCost: e.target.value })}
-                placeholder="Opcional p/ detectar promo"
+                placeholder="Opcional para detectar promoções"
               />
             </div>
             <div className="field">
-              <label>Prompt de Busca na Rede</label>
+              <label>Termo de busca na rede</label>
               <input
                 className="input"
                 value={form.networkSearchQuery}
@@ -575,7 +578,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
               />
             </div>
             <div className="field">
-              <label>URL Específica do Fornecedor (Opcional)</label>
+              <label>URL específica do fornecedor (opcional)</label>
               <input
                 className="input"
                 value={form.networkSourceUrl}
@@ -585,7 +588,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
             </div>
           </div>
 
-          <div className="flex-gap" style={{ marginTop: 12 }}>
+          <div className="flex-gap" style={{ marginTop: 14 }}>
             <span className="muted" style={{ fontWeight: 600 }}>Marketplaces monitorados:</span>
             {MARKETPLACES.map((mp) => (
               <button
@@ -606,7 +609,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
           </div>
 
           <div className="flex-between" style={{ marginTop: 14 }}>
-            <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.9rem' }}>
+            <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.88rem' }}>
               <input
                 type="checkbox"
                 checked={form.autoSearchEnabled}
@@ -615,19 +618,18 @@ export function StockTab({ stockItems, onReload, showToast }) {
               Incluir na busca automática na rede em lote
             </label>
             <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? 'Salvando...' : editingId ? 'Salvar Alterações' : 'Cadastrar no Estoque'}
+              {saving ? 'Salvando...' : editingId ? 'Salvar alterações' : 'Cadastrar no estoque'}
             </button>
           </div>
         </form>
       )}
 
-      {/* Lista de Estoque + Cotações na Rede */}
       <div className="card">
-        <div className="flex-between" style={{ marginBottom: 14 }}>
+        <div className="flex-between" style={{ marginBottom: 16 }}>
           <div>
-            <h2>Estoque & Monitoramento de Preços</h2>
-            <p className="muted">
-              Consulte Mercado Livre, Shopee e Amazon para encontrar promoções e atualizar o custo dos produtos do cardápio.
+            <h2 style={{ fontSize: '1.6rem' }}>Estoque e monitoramento de preços</h2>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Consulte Mercado Livre, Shopee e Amazon para encontrar promoções e atualizar o custo dos insumos.
             </p>
           </div>
           <div className="flex-gap">
@@ -641,11 +643,18 @@ export function StockTab({ stockItems, onReload, showToast }) {
                   setFormOpen(true);
                 }}
               >
-                + Novo Insumo
+                <PlusIcon size={15} />
+                Novo insumo
               </button>
             )}
-            <button className="btn btn-success" disabled={checkingAll} onClick={handleCheckAll}>
-              {checkingAll ? 'Consultando rede...' : '🔎 Buscar Todos na Rede'}
+            <button
+              type="button"
+              className="btn btn-success"
+              disabled={checkingAll}
+              onClick={handleCheckAll}
+            >
+              <SearchIcon size={15} />
+              {checkingAll ? 'Consultando rede...' : 'Buscar todos na rede'}
             </button>
           </div>
         </div>
@@ -654,10 +663,10 @@ export function StockTab({ stockItems, onReload, showToast }) {
           <table>
             <thead>
               <tr>
-                <th>Produto & Prompt</th>
-                <th>Qtd / Mínimo</th>
-                <th>Custo Atual</th>
-                <th>Última Cotação na Rede</th>
+                <th>Produto e busca</th>
+                <th>Quantidade e mínimo</th>
+                <th>Custo atual</th>
+                <th>Última cotação na rede</th>
                 <th>Ações</th>
               </tr>
             </thead>
@@ -670,12 +679,13 @@ export function StockTab({ stockItems, onReload, showToast }) {
                     <td>
                       <strong>{item.name}</strong>
                       <div className="muted">
-                        {item.category} {item.sku ? `• ${item.sku}` : ''}
+                        {item.category}
+                        {item.sku ? ` (${item.sku})` : ''}
                       </div>
                       <div className="muted">
-                        Prompt: "{item.network_search_query || item.name}"
+                        Busca: "{item.network_search_query || item.name}"
                       </div>
-                      <div className="flex-gap" style={{ marginTop: 4 }}>
+                      <div className="flex-gap" style={{ marginTop: 6 }}>
                         {itemMps.map((mpId) => {
                           const meta = MARKETPLACES.find((m) => m.id === mpId);
                           return (
@@ -693,17 +703,19 @@ export function StockTab({ stockItems, onReload, showToast }) {
                         </strong>
                       </div>
                       <div className="muted">
-                        Mín: {item.min_quantity} {item.unit}
+                        Mínimo: {item.min_quantity} {item.unit}
                       </div>
-                      {isLow && <span className="badge badge-red">Estoque Baixo</span>}
-                      <div className="flex-gap" style={{ marginTop: 6 }}>
+                      {isLow && <span className="badge badge-red">Estoque baixo</span>}
+                      <div className="flex-gap" style={{ marginTop: 8 }}>
                         <button
+                          type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => handleMovement(item, 'IN')}
                         >
                           + Entrada
                         </button>
                         <button
+                          type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => handleMovement(item, 'OUT')}
                         >
@@ -714,7 +726,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
                     <td>
                       <strong>{formatBRL(item.unit_cost)}</strong> / {item.unit}
                       {item.reference_cost && (
-                        <div className="muted">Ref: {formatBRL(item.reference_cost)}</div>
+                        <div className="muted">Referência: {formatBRL(item.reference_cost)}</div>
                       )}
                     </td>
                     <td>
@@ -737,14 +749,14 @@ export function StockTab({ stockItems, onReload, showToast }) {
                             </div>
                           )}
                           <div className="muted">
-                            {item.last_network_source} • {formatDateTime(item.last_checked_at)}
+                            {item.last_network_source} em {formatDateTime(item.last_checked_at)}
                           </div>
                           {item.last_network_link && (
                             <a
                               href={item.last_network_link}
                               target="_blank"
                               rel="noreferrer"
-                              style={{ fontSize: '0.8rem', color: 'var(--accent)' }}
+                              style={{ fontSize: '0.8rem' }}
                             >
                               Ver oferta na rede
                             </a>
@@ -752,10 +764,11 @@ export function StockTab({ stockItems, onReload, showToast }) {
                           {Number(item.last_network_price) !== Number(item.unit_cost) && (
                             <div style={{ marginTop: 6 }}>
                               <button
+                                type="button"
                                 className="btn btn-success btn-sm"
                                 onClick={() => handleApplyNetworkPrice(item)}
                               >
-                                Aplicar ao custo & gerar sugestão
+                                Aplicar ao custo e sugerir
                               </button>
                             </div>
                           )}
@@ -767,25 +780,30 @@ export function StockTab({ stockItems, onReload, showToast }) {
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                         <button
+                          type="button"
                           className="btn btn-primary btn-sm"
                           disabled={checkingId === item.id}
                           onClick={() => handleCheckNetwork(item)}
                         >
-                          {checkingId === item.id ? 'Buscando...' : '🔎 Buscar na Rede'}
+                          <SearchIcon size={13} />
+                          {checkingId === item.id ? 'Buscando...' : 'Buscar na rede'}
                         </button>
                         <button
+                          type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => openQuotesHistory(item)}
                         >
                           Histórico
                         </button>
                         <button
+                          type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => startEdit(item)}
                         >
                           Editar
                         </button>
                         <button
+                          type="button"
                           className="btn btn-danger btn-sm"
                           onClick={() => handleDelete(item)}
                         >
@@ -803,10 +821,19 @@ export function StockTab({ stockItems, onReload, showToast }) {
 
       {quotesModalItem && (
         <div className="modal-backdrop" onClick={() => setQuotesModalItem(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quotes-modal-title"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex-between" style={{ marginBottom: 14 }}>
-              <h3>Histórico na Rede — {quotesModalItem.name}</h3>
+              <h3 id="quotes-modal-title" style={{ fontSize: '1.4rem' }}>
+                Histórico na rede: {quotesModalItem.name}
+              </h3>
               <button
+                type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => setQuotesModalItem(null)}
               >
@@ -821,7 +848,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
                   <thead>
                     <tr>
                       <th>Data</th>
-                      <th>Fonte / Oferta</th>
+                      <th>Fonte e oferta</th>
                       <th>Preço</th>
                       <th>Status</th>
                     </tr>

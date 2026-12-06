@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { getAdminToken, setAdminToken } from './api/client.js';
+import { api, getAdminToken, setAdminToken } from './api/client.js';
 import { Header } from './components/Header.jsx';
 import { Toast } from './components/Toast.jsx';
 import { AdminPage } from './pages/AdminPage.jsx';
 import { StorefrontPage } from './pages/StorefrontPage.jsx';
 import { TrackOrderPage } from './pages/TrackOrderPage.jsx';
+import { DEFAULT_STORE_PROFILE, applyStoreTheme } from './utils/storeThemes.js';
 
 function resolveModeFromLocation() {
   const hash = window.location.hash;
@@ -33,12 +34,45 @@ export default function App() {
   const [lastOrderCode, setLastOrderCode] = useState('');
   const [adminLoggedIn, setAdminLoggedIn] = useState(() => Boolean(getAdminToken()));
   const [toast, setToast] = useState(null);
+  const [storeProfile, setStoreProfile] = useState(() => {
+    try {
+      const saved = localStorage.getItem('docie_store_profile');
+      return saved ? { ...DEFAULT_STORE_PROFILE, ...JSON.parse(saved) } : DEFAULT_STORE_PROFILE;
+    } catch {
+      return DEFAULT_STORE_PROFILE;
+    }
+  });
+
+  useEffect(() => {
+    applyStoreTheme(storeProfile);
+    try {
+      localStorage.setItem('docie_store_profile', JSON.stringify(storeProfile));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [storeProfile]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getPublicStoreProfile()
+      .then((res) => {
+        if (active && res?.profile) {
+          setStoreProfile({ ...DEFAULT_STORE_PROFILE, ...res.profile });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('docie_cart', JSON.stringify(cart));
   }, [cart]);
 
   useEffect(() => {
+    setMobileCartOpen(false);
     const hashMap = { store: '#/', track: '#/track', admin: '#/admin' };
     const targetHash = hashMap[mode] || '#/';
     if (window.location.pathname !== '/') {
@@ -87,10 +121,16 @@ export default function App() {
         onOpenBag={() => setMobileCartOpen(true)}
         adminLoggedIn={adminLoggedIn}
         onLogout={handleLogout}
+        storeProfile={storeProfile}
       />
 
       {mode === 'admin' ? (
-        <AdminPage showToast={showToast} onAuthChange={setAdminLoggedIn} />
+        <AdminPage
+          showToast={showToast}
+          onAuthChange={setAdminLoggedIn}
+          storeProfile={storeProfile}
+          onStoreProfileChange={setStoreProfile}
+        />
       ) : (
         <main className="container">
           {mode === 'store' && (
@@ -103,9 +143,12 @@ export default function App() {
               setMobileCartOpen={setMobileCartOpen}
               showToast={showToast}
               onOrderCreated={(code) => setLastOrderCode(code)}
+              storeProfile={storeProfile}
             />
           )}
-          {mode === 'track' && <TrackOrderPage initialOrderCode={lastOrderCode} />}
+          {mode === 'track' && (
+            <TrackOrderPage initialOrderCode={lastOrderCode} showToast={showToast} />
+          )}
         </main>
       )}
 

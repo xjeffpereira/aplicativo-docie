@@ -4,6 +4,7 @@ import { verifyPassword, signToken } from '../services/authService.js';
 import { validateAndCalculateCoupon } from '../services/couponService.js';
 import { createOrder, quoteOrder } from '../services/orderService.js';
 import { generatePixCharge, getStorePixSettings } from '../services/pixService.js';
+import { getPublicStoreProfile } from '../services/storeProfileService.js';
 
 export function createPublicRouter(db) {
   const router = Router();
@@ -38,6 +39,16 @@ export function createPublicRouter(db) {
         token,
         user: { id: user.id, name: user.name, email: user.email, role: user.role },
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Public Store Profile & Theme Configuration
+  router.get('/store-profile', async (_req, res, next) => {
+    try {
+      const profile = await getPublicStoreProfile(db);
+      res.json({ profile });
     } catch (err) {
       next(err);
     }

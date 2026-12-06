@@ -22,6 +22,19 @@ import {
   searchMarketplacesByPrompt,
 } from '../src/services/priceSearchService.js';
 import { calculateSuggestedPrice } from '../src/services/pricingSuggestionService.js';
+import {
+  DEFAULT_STORE_PROFILE,
+  getPublicStoreProfile,
+  updateStoreProfile,
+} from '../src/services/storeProfileService.js';
+import { ingestChannelEvent } from '../src/services/channels/channelSyncService.js';
+import { verifyIfoodSignature } from '../src/services/channels/ifoodAdapter.js';
+import {
+  calculateChannelPrice,
+  calculateRecipeAvailableUnits,
+  computeEffectiveAvailability,
+  evaluateChannelAvailability,
+} from '../src/services/channels/sharedInventoryService.js';
 
 /**
  * Lightweight in-memory PostgreSQL query double so automated tests run
@@ -116,6 +129,25 @@ function createMockDb() {
     stock_price_quotes: [],
     price_suggestions: [],
     uploaded_images: [],
+    store_settings: [
+      {
+        id: 1,
+        store_name: 'Dociê Confeitaria Artesanal',
+        store_type: 'CONFEITARIA',
+        store_subtitle: 'Confeitaria artesanal',
+        store_description: 'Doces artesanais.',
+        logo_url: null,
+        theme_preset: 'patisserie',
+        theme_accent: null,
+        theme_radius: 'medium',
+        theme_font_style: 'editorial',
+        pix_enabled: true,
+        pix_key_type: 'EMAIL',
+        pix_key: 'secreto@pix.com.br',
+        pix_merchant_name: 'DOCIE',
+        pix_merchant_city: 'SAO PAULO',
+      },
+    ],
   };
 
   async function query(sql, params = []) {
@@ -251,6 +283,24 @@ function createMockDb() {
 
     if (normalized.startsWith('SELECT mime_type, data FROM uploaded_images WHERE filename = $1')) {
       return { rows: state.uploaded_images.filter((u) => u.filename === params[0]) };
+    }
+
+    if (normalized.startsWith('SELECT store_name, store_type, store_subtitle')) {
+      return { rows: state.store_settings };
+    }
+
+    if (normalized.startsWith('INSERT INTO store_settings')) {
+      const row = state.store_settings[0];
+      row.store_name = params[0];
+      row.store_type = params[1];
+      row.store_subtitle = params[2];
+      row.store_description = params[3];
+      row.logo_url = params[4];
+      row.theme_preset = params[5];
+      row.theme_accent = params[6];
+      row.theme_radius = params[7];
+      row.theme_font_style = params[8];
+      return { rows: [row] };
     }
 
     if (normalized.startsWith('BEGIN') || normalized.startsWith('COMMIT') || normalized.startsWith('ROLLBACK')) {
@@ -683,4 +733,381 @@ test('Neon Function Web handler translates Express routes, CORS, auth, and binar
   } finally {
     await fs.rm(tmpUploadsDir, { recursive: true, force: true });
   }
+});
+
+test('Shared inventory policy enforces safety buffer, hysteresis, modes, and channel markup', () => {
+  const ingredients = [
+    { stock_quantity: 1.0, quantity_required: 0.2 }, // 5 units
+    { stock_quantity: 3.0, quantity_required: 1.0 }, // 3 units
+  ];
+  assert.equal(calculateRecipeAvailableUnits(ingredients), 3);
+
+  const hybridZeroPrepared = computeEffectiveAvailability(
+    { inventory_mode: 'HYBRID', prepared_quantity: 0, available: true },
+    ingredients
+  );
+  assert.equal(hybridZeroPrepared.marketplaceUnits, 0);
+  assert.equal(hybridZeroPrepared.storefrontAvailable, true);
+
+  const preparedOnlyZero = computeEffectiveAvailability(
+    { inventory_mode: 'PREPARED_ONLY', prepared_quantity: 0, available: true },
+    ingredients
+  );
+  assert.equal(preparedOnlyZero.marketplaceUnits, 0);
+  assert.equal(preparedOnlyZero.storefrontAvailable, false);
+
+  const recipeShared = computeEffectiveAvailability(
+    { inventory_mode: 'RECIPE_SHARED', prepared_quantity: 0, available: true },
+    ingredients
+  );
+  assert.equal(recipeShared.marketplaceUnits, 3);
+
+  // Safety buffer pause (<= 2)
+  const paused = evaluateChannelAvailability({
+    currentPublishedAvailable: true,
+    effectiveUnits: 2,
+    safetyBuffer: 2,
+    resumeMargin: 2,
+    manuallyAvailable: true,
+  });
+  assert.equal(paused.shouldBeAvailable, false);
+
+  // Anti-flapping hysteresis: when paused, 3 units (< 2 + 2) stays paused; 4 units reactivates
+  assert.equal(
+    evaluateChannelAvailability({
+      currentPublishedAvailable: false,
+      effectiveUnits: 3,
+      safetyBuffer: 2,
+      resumeMargin: 2,
+      manuallyAvailable: true,
+    }).shouldBeAvailable,
+    false
+  );
+  assert.equal(
+    evaluateChannelAvailability({
+      currentPublishedAvailable: false,
+      effectiveUnits: 4,
+      safetyBuffer: 2,
+      resumeMargin: 2,
+      manuallyAvailable: true,
+    }).shouldBeAvailable,
+    true
+  );
+
+  // Markup preserving margin: R$ 77 / (1 - 0.23) = R$ 100.00
+  assert.equal(calculateChannelPrice(77, 23), 100);
+});
+
+test('iFood HMAC webhook verification validates SHA-256 signatures safely', async () => {
+  const crypto = await import('node:crypto');
+  const body = Buffer.from('{"id":"evt-1","code":"PLACED"}');
+  const secret = 'segredo-ifood';
+  const sig = crypto.createHmac('sha256', secret).update(body).digest('hex');
+
+  assert.equal(verifyIfoodSignature(body, sig, secret), true);
+  assert.equal(verifyIfoodSignature(body, `sha256=${sig}`, secret), true);
+  assert.equal(verifyIfoodSignature(body, 'assinatura-invalida', secret), false);
+});
+
+test('Hybrid channel event ingestion deduplicates events, flags stock conflict, and enqueues PAUSE', async () => {
+  const state = {
+    integrations: [
+      {
+        id: 1,
+        provider: 'IFOOD',
+        display_name: 'iFood',
+        enabled: true,
+        sandbox_mode: true,
+        receive_mode: 'HYBRID',
+        commission_pct: 20,
+        safety_buffer: 2,
+        resume_margin: 2,
+        auto_accept: false,
+        auto_pause_out_of_stock: true,
+      },
+    ],
+    menu_items: [
+      {
+        id: 10,
+        name: 'Caixa 6 Brigadeiros',
+        sale_price: 32,
+        prepared_quantity: 3,
+        inventory_mode: 'HYBRID',
+        available: true,
+      },
+    ],
+    menu_item_ingredients: [],
+    stock_items: [],
+    channel_events: [],
+    orders: [],
+    order_items: [],
+    channel_menu_mappings: [],
+    channel_sync_queue: [],
+  };
+
+  const mockChannelDb = {
+    async query(sql, params = []) {
+      const q = sql.replace(/\s+/g, ' ').trim();
+      if (q.startsWith('BEGIN') || q.startsWith('COMMIT') || q.startsWith('ROLLBACK')) {
+        return { rows: [] };
+      }
+      if (q.startsWith('INSERT INTO channel_events')) {
+        const dup = state.channel_events.find(
+          (e) => e.provider === params[0] && e.external_event_id === params[1]
+        );
+        if (dup) return { rows: [] };
+        const row = {
+          id: state.channel_events.length + 1,
+          provider: params[0],
+          external_event_id: params[1],
+          external_order_id: params[2],
+          event_type: params[3],
+          source_mode: params[4],
+        };
+        state.channel_events.push(row);
+        return { rows: [row] };
+      }
+      if (q.startsWith('SELECT * FROM channel_events WHERE provider = $1 AND external_event_id = $2')) {
+        return {
+          rows: state.channel_events.filter(
+            (e) => e.provider === params[0] && e.external_event_id === params[1]
+          ),
+        };
+      }
+      if (q.startsWith('UPDATE channel_events SET processed_at')) {
+        const ev = state.channel_events.find((e) => e.id === params[0]);
+        if (ev) ev.processed_at = new Date().toISOString();
+        return { rows: [] };
+      }
+      if (q.startsWith('SELECT * FROM orders WHERE source_channel = $1 AND external_order_id = $2')) {
+        return {
+          rows: state.orders.filter((o) => o.source_channel === params[0] && o.external_order_id === params[1]),
+        };
+      }
+      if (q.startsWith('SELECT * FROM channel_integrations WHERE provider = $1')) {
+        return { rows: state.integrations.filter((i) => i.provider === params[0]) };
+      }
+      if (q.startsWith('SELECT * FROM channel_integrations WHERE enabled = TRUE')) {
+        return { rows: state.integrations.filter((i) => i.enabled && i.auto_pause_out_of_stock) };
+      }
+      if (q.startsWith('SELECT * FROM menu_items WHERE id = ANY($1::int[])')) {
+        return { rows: state.menu_items.filter((m) => params[0].includes(m.id)) };
+      }
+      if (q.includes('FROM menu_item_ingredients mii JOIN stock_items si')) {
+        return { rows: [] };
+      }
+      if (q.startsWith('SELECT mii.stock_item_id')) {
+        return { rows: [] };
+      }
+      if (q.startsWith('INSERT INTO orders')) {
+        const order = {
+          id: state.orders.length + 1,
+          order_code: params[0],
+          source_channel: params[14],
+          external_order_id: params[15],
+          stock_conflict: params[17],
+          status: params[13],
+        };
+        state.orders.push(order);
+        return { rows: [order] };
+      }
+      if (q.startsWith('INSERT INTO order_items')) {
+        const item = {
+          id: state.order_items.length + 1,
+          order_id: params[0],
+          menu_item_id: params[1],
+          item_name_snapshot: params[2],
+          quantity: params[4],
+        };
+        state.order_items.push(item);
+        return { rows: [item] };
+      }
+      if (q.startsWith('UPDATE menu_items SET prepared_quantity')) {
+        const item = state.menu_items.find((m) => m.id === params[1]);
+        item.prepared_quantity = Math.max(0, item.prepared_quantity + params[0]);
+        return { rows: [item] };
+      }
+      if (q.startsWith('SELECT * FROM channel_menu_mappings')) {
+        return { rows: state.channel_menu_mappings };
+      }
+      if (q.startsWith('INSERT INTO channel_sync_queue')) {
+        const task = {
+          id: state.channel_sync_queue.length + 1,
+          integration_id: params[0],
+          menu_item_id: params[1],
+          action: params[2],
+          payload_json: JSON.parse(params[3]),
+          status: 'PENDING',
+        };
+        state.channel_sync_queue.push(task);
+        return { rows: [task] };
+      }
+      if (q.startsWith('INSERT INTO channel_menu_mappings')) {
+        state.channel_menu_mappings.push({
+          integration_id: params[0],
+          menu_item_id: params[1],
+          channel_price: params[2],
+          last_published_available: params[3],
+        });
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+    async connect() {
+      return { query: this.query, release() {} };
+    },
+  };
+
+  // First order: 2 units (prepared goes 3 -> 1, <= safety_buffer 2 => enqueues PAUSE, no conflict)
+  const first = await ingestChannelEvent(mockChannelDb, {
+    provider: 'IFOOD',
+    externalEventId: 'evt-ifd-100',
+    externalOrderId: 'ifd-order-100',
+    eventType: 'PLACED',
+    sourceMode: 'WEBHOOK',
+    payload: {
+      items: [{ menuItemId: 10, quantity: 2 }],
+    },
+  });
+  assert.equal(first.duplicate, false);
+  assert.equal(first.order.stock_conflict, false);
+  assert.equal(state.menu_items[0].prepared_quantity, 1);
+  assert.equal(first.queuedSyncs.length, 1);
+  assert.equal(first.queuedSyncs[0].action, 'PAUSE');
+
+  // Duplicate webhook event must be ignored idempotently
+  const dup = await ingestChannelEvent(mockChannelDb, {
+    provider: 'IFOOD',
+    externalEventId: 'evt-ifd-100',
+    externalOrderId: 'ifd-order-100',
+    eventType: 'PLACED',
+    sourceMode: 'WEBHOOK',
+    payload: {
+      items: [{ menuItemId: 10, quantity: 2 }],
+    },
+  });
+  assert.equal(dup.duplicate, true);
+  assert.equal(state.orders.length, 1);
+
+  // Second external order for 2 split lines of 1 unit each when only 1 left => aggregated stock_conflict = true
+  const conflict = await ingestChannelEvent(mockChannelDb, {
+    provider: 'IFOOD',
+    externalEventId: 'evt-ifd-101',
+    externalOrderId: 'ifd-order-101',
+    eventType: 'PLACED',
+    sourceMode: 'POLLING',
+    payload: {
+      items: [
+        { menuItemId: 10, quantity: 1 },
+        { menuItemId: 10, quantity: 1 },
+      ],
+    },
+  });
+  assert.equal(conflict.duplicate, false);
+  assert.equal(conflict.order.stock_conflict, true);
+  assert.equal(state.menu_items[0].prepared_quantity, 0);
+
+  // An unprocessed prior event (processed_at = null) should be retried instead of dropped
+  state.channel_events.push({
+    id: 99,
+    provider: 'IFOOD',
+    external_event_id: 'evt-ifd-retry',
+    external_order_id: 'ifd-order-retry',
+    event_type: 'PLACED',
+    source_mode: 'WEBHOOK',
+    processed_at: null,
+  });
+  const retried = await ingestChannelEvent(mockChannelDb, {
+    provider: 'IFOOD',
+    externalEventId: 'evt-ifd-retry',
+    externalOrderId: 'ifd-order-retry',
+    eventType: 'PLACED',
+    sourceMode: 'WEBHOOK',
+    payload: {
+      items: [{ menuItemId: 10, quantity: 1 }],
+    },
+  });
+  assert.equal(retried.duplicate, false);
+  assert.equal(retried.order.external_order_id, 'ifd-order-retry');
+});
+
+test('Store profile service validates inputs, persists branding & theme, and hides PIX secrets publicly', async () => {
+  const db = createMockDb();
+
+  const initial = await getPublicStoreProfile(db);
+  assert.equal(initial.store_type, 'CONFEITARIA');
+  assert.equal(initial.theme_preset, 'patisserie');
+
+  await assert.rejects(
+    () => updateStoreProfile(db, { storeName: '' }),
+    /nome da loja é obrigatório/i
+  );
+  await assert.rejects(
+    () => updateStoreProfile(db, { storeName: 'Loja Teste', themePreset: 'invalido' }),
+    /tema selecionado inválido/i
+  );
+  await assert.rejects(
+    () => updateStoreProfile(db, { storeName: 'Loja Teste', themeAccent: 'red' }),
+    /hexadecimal/i
+  );
+  await assert.rejects(
+    () => updateStoreProfile(db, { storeName: 'Loja Teste', logoUrl: 'javascript:alert(1)' }),
+    /URL da logo inválida/i
+  );
+
+  const app = createApp(db);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    const loginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@docie.com.br', password: 'admin123' }),
+    });
+    const { token } = await loginRes.json();
+
+    const updateRes = await fetch(`http://127.0.0.1:${port}/api/admin/settings/profile`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        storeName: 'Forno da Vila',
+        storeType: 'PIZZARIA',
+        storeSubtitle: 'Massa de longa fermentação',
+        storeDescription: 'Pizzas artesanais assadas em forno a lenha.',
+        logoUrl: '/api/uploads/logo-forno.png',
+        themePreset: 'forno',
+        themeAccent: '#C0392B',
+        themeRadius: 'soft',
+        themeFontStyle: 'modern',
+      }),
+    });
+    assert.equal(updateRes.status, 200);
+    const updated = await updateRes.json();
+    assert.equal(updated.profile.store_name, 'Forno da Vila');
+    assert.equal(updated.profile.store_type, 'PIZZARIA');
+    assert.equal(updated.profile.theme_accent, '#c0392b');
+
+    const publicRes = await fetch(`http://127.0.0.1:${port}/api/store-profile`);
+    assert.equal(publicRes.status, 200);
+    const pubData = await publicRes.json();
+    assert.equal(pubData.profile.store_name, 'Forno da Vila');
+    assert.equal(pubData.profile.logo_url, '/api/uploads/logo-forno.png');
+    assert.equal(pubData.profile.theme_preset, 'forno');
+    assert.equal(pubData.profile.pix_key, undefined);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  // Fallback on empty/missing settings returns defaults cleanly
+  const emptyFallback = await getPublicStoreProfile({
+    async query() {
+      return { rows: [] };
+    },
+  });
+  assert.equal(emptyFallback.store_name, DEFAULT_STORE_PROFILE.store_name);
 });

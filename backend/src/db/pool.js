@@ -23,16 +23,38 @@ export function shouldUseSsl(connectionString, envFlag = process.env.DATABASE_SS
 }
 
 export function createPool(connectionString = env.databaseUrl, extraOptions = {}) {
+  const sslConfig = shouldUseSsl(connectionString)
+    ? { rejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false' }
+    : undefined;
+
   return new Pool({
     connectionString,
-    ssl: shouldUseSsl(connectionString) ? { rejectUnauthorized: false } : undefined,
+    ssl: sslConfig,
     connectionTimeoutMillis: 10000,
     idleTimeoutMillis: 30000,
     ...extraOptions,
   });
 }
 
-export const defaultPool = createPool();
+let lazyDefaultPool = null;
+
+export function getDefaultPool() {
+  if (!lazyDefaultPool) {
+    lazyDefaultPool = createPool();
+  }
+  return lazyDefaultPool;
+}
+
+export const defaultPool = new Proxy(
+  {},
+  {
+    get(_target, prop) {
+      const pool = getDefaultPool();
+      const value = pool[prop];
+      return typeof value === 'function' ? value.bind(pool) : value;
+    },
+  }
+);
 
 /**
  * Execute a callback inside a PostgreSQL transaction.
