@@ -234,10 +234,15 @@ CREATE TABLE IF NOT EXISTS channel_integrations (
 );
 
 INSERT INTO channel_integrations (provider, display_name, commission_pct, safety_buffer, resume_margin)
-VALUES
-  ('IFOOD', 'iFood', 23.00, 2, 2),
-  ('QUERO_DELIVERY', 'Quero Delivery', 12.00, 2, 2)
-ON CONFLICT (provider) DO NOTHING;
+SELECT v.provider, v.display_name, v.commission_pct, v.safety_buffer, v.resume_margin
+FROM (
+  VALUES
+    ('IFOOD', 'iFood', 23.00, 2, 2),
+    ('QUERO_DELIVERY', 'Quero Delivery', 12.00, 2, 2)
+) AS v(provider, display_name, commission_pct, safety_buffer, resume_margin)
+WHERE NOT EXISTS (
+  SELECT 1 FROM channel_integrations ci WHERE ci.provider = v.provider
+);
 
 CREATE TABLE IF NOT EXISTS channel_menu_mappings (
   id SERIAL PRIMARY KEY,
@@ -299,3 +304,378 @@ ALTER TABLE store_settings
   ADD COLUMN IF NOT EXISTS theme_radius VARCHAR(20) NOT NULL DEFAULT 'medium';
 ALTER TABLE store_settings
   ADD COLUMN IF NOT EXISTS theme_font_style VARCHAR(20) NOT NULL DEFAULT 'editorial';
+
+-- ===== FASE 1: RBAC EXPANDIDO & REVOGAÇÃO DE SESSÕES =====
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check'
+  ) THEN
+    ALTER TABLE users DROP CONSTRAINT users_role_check;
+  END IF;
+  ALTER TABLE users
+    ADD CONSTRAINT users_role_check
+    CHECK (role IN ('OWNER', 'ADMIN', 'MANAGER', 'OPERATOR', 'CUSTOMER'));
+END $$;
+
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+  jti VARCHAR(64) PRIMARY KEY,
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at
+  ON revoked_tokens(expires_at);
+
+-- ===== MULTI-TENANT FOUNDATION (PROMPT 3) =====
+CREATE TABLE IF NOT EXISTS tenants (
+  id SERIAL PRIMARY KEY,
+  slug VARCHAR(80) UNIQUE NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO tenants (id, slug, name, active)
+VALUES (1, 'docie-principal', 'Dociê Confeitaria', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+SELECT setval(
+  pg_get_serial_sequence('tenants', 'id'),
+  GREATEST(COALESCE((SELECT MAX(id) FROM tenants), 1), 1),
+  true
+);
+
+CREATE TABLE IF NOT EXISTS user_tenants (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  role VARCHAR(20) NOT NULL DEFAULT 'ADMIN' CHECK (role IN ('OWNER', 'ADMIN', 'MANAGER', 'OPERATOR', 'CUSTOMER')),
+  is_default BOOLEAN NOT NULL DEFAULT TRUE,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (user_id, tenant_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_tenants_user
+  ON user_tenants(user_id, active);
+
+INSERT INTO user_tenants (user_id, tenant_id, role, is_default, active)
+SELECT u.id, 1, u.role, TRUE, TRUE
+FROM users u
+ON CONFLICT (user_id, tenant_id) DO NOTHING;
+
+ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE uploaded_images ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE stock_price_quotes ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE price_suggestions ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE channel_integrations ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE channel_events ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+ALTER TABLE channel_sync_queue ADD COLUMN IF NOT EXISTS tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_class WHERE relname = 'store_settings_id_seq') THEN
+    CREATE SEQUENCE store_settings_id_seq;
+  END IF;
+  PERFORM setval(
+    'store_settings_id_seq',
+    GREATEST(COALESCE((SELECT MAX(id) FROM store_settings), 1), 1),
+    true
+  );
+  ALTER TABLE store_settings ALTER COLUMN id SET DEFAULT nextval('store_settings_id_seq');
+  ALTER TABLE store_settings DROP CONSTRAINT IF EXISTS store_settings_id_check;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'store_settings_tenant_id_key') THEN
+    ALTER TABLE store_settings ADD CONSTRAINT store_settings_tenant_id_key UNIQUE (tenant_id);
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  ALTER TABLE stock_items DROP CONSTRAINT IF EXISTS stock_items_sku_key;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'stock_items_tenant_sku_key') THEN
+    ALTER TABLE stock_items ADD CONSTRAINT stock_items_tenant_sku_key UNIQUE (tenant_id, sku);
+  END IF;
+
+  ALTER TABLE service_areas DROP CONSTRAINT IF EXISTS service_areas_neighborhood_key;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'service_areas_tenant_neighborhood_key') THEN
+    ALTER TABLE service_areas ADD CONSTRAINT service_areas_tenant_neighborhood_key UNIQUE (tenant_id, neighborhood);
+  END IF;
+
+  ALTER TABLE coupons DROP CONSTRAINT IF EXISTS coupons_code_key;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'coupons_tenant_code_key') THEN
+    ALTER TABLE coupons ADD CONSTRAINT coupons_tenant_code_key UNIQUE (tenant_id, code);
+  END IF;
+
+  ALTER TABLE channel_integrations DROP CONSTRAINT IF EXISTS channel_integrations_provider_key;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'channel_integrations_tenant_provider_key') THEN
+    ALTER TABLE channel_integrations ADD CONSTRAINT channel_integrations_tenant_provider_key UNIQUE (tenant_id, provider);
+  END IF;
+
+  ALTER TABLE channel_events DROP CONSTRAINT IF EXISTS channel_events_provider_external_event_id_key;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'channel_events_tenant_provider_event_key') THEN
+    ALTER TABLE channel_events ADD CONSTRAINT channel_events_tenant_provider_event_key UNIQUE (tenant_id, provider, external_event_id);
+  END IF;
+END $$;
+
+DROP INDEX IF EXISTS idx_orders_channel_ext_id;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_channel_ext_id
+  ON orders(tenant_id, source_channel, external_order_id)
+  WHERE external_order_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_orders_tenant_status_created
+  ON orders(tenant_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stock_items_tenant_name
+  ON stock_items(tenant_id, name);
+CREATE INDEX IF NOT EXISTS idx_menu_items_tenant_cat
+  ON menu_items(tenant_id, category, name);
+CREATE INDEX IF NOT EXISTS idx_service_areas_tenant_active
+  ON service_areas(tenant_id, active, neighborhood);
+CREATE INDEX IF NOT EXISTS idx_coupons_tenant_active
+  ON coupons(tenant_id, active);
+CREATE INDEX IF NOT EXISTS idx_price_suggestions_tenant_status
+  ON price_suggestions(tenant_id, status);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_tenant_item
+  ON stock_movements(tenant_id, stock_item_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_channel_sync_tenant_status
+  ON channel_sync_queue(tenant_id, status, created_at DESC);
+
+-- ===== PROMPT 5: CATALOGO, CUSTOS E ESTOQUE (FASE 3) =====
+CREATE TABLE IF NOT EXISTS menu_categories (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  name VARCHAR(80) NOT NULL,
+  slug VARCHAR(100) NOT NULL,
+  description TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (tenant_id, name),
+  UNIQUE (tenant_id, slug)
+);
+
+CREATE INDEX IF NOT EXISTS idx_menu_categories_tenant_sort
+  ON menu_categories(tenant_id, active, sort_order, name);
+
+ALTER TABLE menu_items
+  ADD COLUMN IF NOT EXISTS category_id INTEGER REFERENCES menu_categories(id) ON DELETE SET NULL;
+
+DO $$
+DECLARE
+  rec RECORD;
+  base_slug TEXT;
+  candidate_slug TEXT;
+  cat_id INTEGER;
+  suffix INTEGER;
+BEGIN
+  FOR rec IN
+    SELECT DISTINCT tenant_id, TRIM(category) AS cat_name
+    FROM menu_items
+    WHERE category IS NOT NULL AND TRIM(category) <> ''
+  LOOP
+    SELECT id INTO cat_id
+    FROM menu_categories
+    WHERE tenant_id = rec.tenant_id AND LOWER(name) = LOWER(rec.cat_name)
+    LIMIT 1;
+
+    IF cat_id IS NULL THEN
+      base_slug := regexp_replace(
+        lower(translate(rec.cat_name, 'áàãâäéèêëíìîïóòõôöúùûüçñÁÀÃÂÄÉÈÊËÍÌÎÏÓÒÕÔÖÚÙÛÜÇÑ', 'aaaaaeeeeiiiiooooouuuucnaaaaaeeeeiiiiooooouuuucn')),
+        '[^a-z0-9]+',
+        '-',
+        'g'
+      );
+      base_slug := trim(both '-' from base_slug);
+      IF base_slug = '' THEN
+        base_slug := 'categoria';
+      END IF;
+      candidate_slug := left(base_slug, 90);
+      suffix := 2;
+      WHILE EXISTS (
+        SELECT 1 FROM menu_categories WHERE tenant_id = rec.tenant_id AND slug = candidate_slug
+      ) LOOP
+        candidate_slug := left(base_slug, 85) || '-' || suffix;
+        suffix := suffix + 1;
+      END LOOP;
+
+      INSERT INTO menu_categories (tenant_id, name, slug, sort_order, active)
+      VALUES (rec.tenant_id, rec.cat_name, candidate_slug, 0, TRUE)
+      ON CONFLICT (tenant_id, name) DO NOTHING
+      RETURNING id INTO cat_id;
+
+      IF cat_id IS NULL THEN
+        SELECT id INTO cat_id
+        FROM menu_categories
+        WHERE tenant_id = rec.tenant_id AND name = rec.cat_name
+        LIMIT 1;
+      END IF;
+    END IF;
+
+    UPDATE menu_items
+    SET category_id = cat_id
+    WHERE tenant_id = rec.tenant_id
+      AND category_id IS NULL
+      AND LOWER(TRIM(category)) = LOWER(rec.cat_name);
+  END LOOP;
+END $$;
+
+CREATE TABLE IF NOT EXISTS menu_option_groups (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  menu_item_id INTEGER NOT NULL REFERENCES menu_items(id) ON DELETE CASCADE,
+  name VARCHAR(120) NOT NULL,
+  description TEXT,
+  required BOOLEAN NOT NULL DEFAULT FALSE,
+  min_select INTEGER NOT NULL DEFAULT 0 CHECK (min_select >= 0),
+  max_select INTEGER NOT NULL DEFAULT 1 CHECK (max_select >= 1),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (min_select <= max_select)
+);
+
+CREATE INDEX IF NOT EXISTS idx_menu_option_groups_tenant_item
+  ON menu_option_groups(tenant_id, menu_item_id, sort_order, id);
+
+CREATE TABLE IF NOT EXISTS menu_option_items (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  option_group_id INTEGER NOT NULL REFERENCES menu_option_groups(id) ON DELETE CASCADE,
+  name VARCHAR(120) NOT NULL,
+  price_delta NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (price_delta >= 0),
+  available BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_menu_option_items_tenant_group
+  ON menu_option_items(tenant_id, option_group_id, sort_order, id);
+
+ALTER TABLE stock_items
+  ADD COLUMN IF NOT EXISTS allow_negative_stock BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE stock_items
+  ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE stock_items
+  ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_stock_items_tenant_active
+  ON stock_items(tenant_id, active, name);
+
+ALTER TABLE stock_movements
+  ADD COLUMN IF NOT EXISTS origin VARCHAR(40) NOT NULL DEFAULT 'MANUAL';
+ALTER TABLE stock_movements
+  ADD COLUMN IF NOT EXISTS actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE stock_movements
+  ADD COLUMN IF NOT EXISTS actor_name VARCHAR(120);
+ALTER TABLE stock_movements
+  ADD COLUMN IF NOT EXISTS balance_before NUMERIC(12, 3);
+ALTER TABLE stock_movements
+  ADD COLUMN IF NOT EXISTS balance_after NUMERIC(12, 3);
+
+DO $$
+DECLARE
+  del_type "char";
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'stock_movements_movement_type_check'
+  ) THEN
+    ALTER TABLE stock_movements DROP CONSTRAINT stock_movements_movement_type_check;
+  END IF;
+  ALTER TABLE stock_movements
+    ADD CONSTRAINT stock_movements_movement_type_check
+    CHECK (movement_type IN ('IN', 'OUT', 'LOSS', 'ADJUSTMENT', 'ORDER_DEDUCTION', 'ORDER_RETURN'));
+
+  SELECT confdeltype INTO del_type
+  FROM pg_constraint
+  WHERE conname = 'stock_movements_stock_item_id_fkey'
+  LIMIT 1;
+
+  IF del_type IS DISTINCT FROM 'r' THEN
+    IF del_type IS NOT NULL THEN
+      ALTER TABLE stock_movements DROP CONSTRAINT stock_movements_stock_item_id_fkey;
+    END IF;
+    ALTER TABLE stock_movements
+      ADD CONSTRAINT stock_movements_stock_item_id_fkey
+      FOREIGN KEY (stock_item_id) REFERENCES stock_items(id) ON DELETE RESTRICT;
+  END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_stock_movements_tenant_type_created
+  ON stock_movements(tenant_id, movement_type, created_at DESC);
+
+ALTER TABLE stock_items DROP CONSTRAINT IF EXISTS stock_items_tenant_sku_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_items_tenant_active_sku
+  ON stock_items(tenant_id, sku)
+  WHERE sku IS NOT NULL AND active = TRUE;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_menu_categories_tenant_lower_name
+  ON menu_categories(tenant_id, LOWER(name));
+
+-- ===== PHASE 4: ORDERS, STATE MACHINE, SNAPSHOTS & IDEMPOTENCY =====
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS fulfillment_type VARCHAR(20) NOT NULL DEFAULT 'DELIVERY'
+    CHECK (fulfillment_type IN ('DELIVERY', 'PICKUP'));
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS payment_status VARCHAR(30) NOT NULL DEFAULT 'AGUARDANDO_PAGAMENTO'
+    CHECK (payment_status IN ('AGUARDANDO_PAGAMENTO', 'APROVADO', 'RECUSADO', 'ESTORNADO', 'CANCELADO'));
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(120);
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS request_fingerprint VARCHAR(64);
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS cancellation_reason TEXT;
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_tenant_idempotency_key
+  ON orders(tenant_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_orders_tenant_fingerprint_created
+  ON orders(tenant_id, request_fingerprint, created_at DESC)
+  WHERE request_fingerprint IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_orders_tenant_status_created
+  ON orders(tenant_id, status, created_at DESC);
+
+ALTER TABLE order_items
+  ADD COLUMN IF NOT EXISTS item_description_snapshot TEXT;
+ALTER TABLE order_items
+  ADD COLUMN IF NOT EXISTS base_unit_price_snapshot NUMERIC(12, 2);
+ALTER TABLE order_items
+  ADD COLUMN IF NOT EXISTS options_snapshot_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE order_items
+  ADD COLUMN IF NOT EXISTS options_total_snapshot NUMERIC(12, 2) NOT NULL DEFAULT 0;
+ALTER TABLE order_items
+  ADD COLUMN IF NOT EXISTS notes TEXT;
+
+CREATE TABLE IF NOT EXISTS order_status_history (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  from_status VARCHAR(30),
+  to_status VARCHAR(30) NOT NULL CHECK (to_status IN ('PENDENTE', 'CONFIRMADO', 'EM_PREPARO', 'SAIU_ENTREGA', 'ENTREGUE', 'CANCELADO')),
+  reason TEXT,
+  actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  actor_name VARCHAR(120) NOT NULL DEFAULT 'Sistema',
+  source VARCHAR(30) NOT NULL DEFAULT 'OPERACAO',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_status_history_tenant_order
+  ON order_status_history(tenant_id, order_id, created_at ASC, id ASC);
+
+INSERT INTO order_status_history (tenant_id, order_id, from_status, to_status, reason, actor_name, source, created_at)
+SELECT o.tenant_id, o.id, NULL, o.status, NULL, 'Sistema', COALESCE(o.source_channel, 'DOCIE'), o.created_at
+FROM orders o
+WHERE NOT EXISTS (
+  SELECT 1 FROM order_status_history h WHERE h.order_id = o.id
+);

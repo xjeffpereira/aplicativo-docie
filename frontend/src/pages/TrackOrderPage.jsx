@@ -1,15 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client.js';
-import { CheckIcon, MapPinIcon } from '../components/Icons.jsx';
+import { CheckIcon, MapPinIcon, RefreshIcon } from '../components/Icons.jsx';
 import { PixPaymentCard } from '../components/PixPaymentCard.jsx';
-import { formatBRL, formatDateTime, ORDER_STATUS_META } from '../utils/format.js';
+import { LoadingState, ResponsiveDataView, StatusBanner } from '../components/ui';
+import {
+  FULFILLMENT_TYPE_META,
+  ORDER_STATUS_META,
+  PAYMENT_STATUS_META,
+  formatBRL,
+  formatDateTime,
+} from '../utils/format.js';
 
-const ORDER_STEPS = [
+const DELIVERY_STEPS = [
   { key: 'PENDENTE', label: 'Pendente' },
   { key: 'CONFIRMADO', label: 'Confirmado' },
   { key: 'EM_PREPARO', label: 'Em preparo' },
   { key: 'SAIU_ENTREGA', label: 'Saiu para entrega' },
   { key: 'ENTREGUE', label: 'Entregue' },
+];
+
+const PICKUP_STEPS = [
+  { key: 'PENDENTE', label: 'Pendente' },
+  { key: 'CONFIRMADO', label: 'Confirmado' },
+  { key: 'EM_PREPARO', label: 'Em preparo' },
+  { key: 'ENTREGUE', label: 'Retirado' },
 ];
 
 export function TrackOrderPage({ initialOrderCode = '', showToast }) {
@@ -44,8 +58,15 @@ export function TrackOrderPage({ initialOrderCode = '', showToast }) {
   const statusMeta = order
     ? ORDER_STATUS_META[order.status] || { label: order.status, color: 'badge-neutral' }
     : null;
+  const paymentMeta = order
+    ? PAYMENT_STATUS_META[order.payment_status] || PAYMENT_STATUS_META.AGUARDANDO_PAGAMENTO
+    : null;
+  const fulfillmentMeta = order
+    ? FULFILLMENT_TYPE_META[order.fulfillment_type || 'DELIVERY'] || FULFILLMENT_TYPE_META.DELIVERY
+    : null;
+  const steps = order?.fulfillment_type === 'PICKUP' ? PICKUP_STEPS : DELIVERY_STEPS;
   const currentStepIndex = order
-    ? ORDER_STEPS.findIndex((step) => step.key === order.status)
+    ? steps.findIndex((step) => step.key === order.status)
     : -1;
 
   return (
@@ -78,26 +99,63 @@ export function TrackOrderPage({ initialOrderCode = '', showToast }) {
         </form>
 
         {error && (
-          <div className="badge badge-red" style={{ marginTop: 14, padding: '8px 14px' }}>
+          <StatusBanner tone="error" className="track-status-banner">
             {error}
+          </StatusBanner>
+        )}
+
+        {loading && !order && (
+          <div style={{ marginTop: 18 }}>
+            <LoadingState
+              title="Consultando pedido..."
+              description="Buscando os dados e o andamento atual do seu pedido."
+              rows={2}
+            />
           </div>
         )}
 
         {order && (
           <div style={{ marginTop: 24, borderTop: '1px solid var(--border)', paddingTop: 20 }}>
-            <div className="flex-between">
+            <div className="flex-between" style={{ gap: 12, flexWrap: 'wrap' }}>
               <div>
                 <h2 style={{ fontSize: '1.55rem' }}>Pedido {order.order_code}</h2>
                 <div className="muted">Realizado em {formatDateTime(order.created_at)}</div>
               </div>
-              <span className={`badge ${statusMeta.color}`} style={{ fontSize: '0.84rem', padding: '6px 14px' }}>
-                {statusMeta.label}
-              </span>
+              <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                {fulfillmentMeta && (
+                  <span className={`badge ${fulfillmentMeta.color}`}>
+                    {fulfillmentMeta.label}
+                  </span>
+                )}
+                {paymentMeta && (
+                  <span className={`badge ${paymentMeta.color}`}>
+                    {paymentMeta.label}
+                  </span>
+                )}
+                <span className={`badge ${statusMeta.color}`} style={{ fontSize: '0.84rem', padding: '6px 14px' }}>
+                  {statusMeta.label}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={loading}
+                  onClick={() => lookup(order.order_code)}
+                >
+                  <RefreshIcon size={14} />
+                  Atualizar status
+                </button>
+              </div>
             </div>
+
+            {order.status === 'CANCELADO' && (
+              <StatusBanner tone="error" style={{ marginTop: 14 }}>
+                Este pedido foi cancelado. Entre em contato com o estabelecimento em caso de dúvidas.
+              </StatusBanner>
+            )}
 
             {order.status !== 'CANCELADO' && currentStepIndex >= 0 && (
               <div className="order-stepper" aria-label="Progresso do pedido">
-                {ORDER_STEPS.map((step, index) => {
+                {steps.map((step, index) => {
                   const isCompleted = index < currentStepIndex;
                   const isCurrent = index === currentStepIndex;
                   return (
@@ -120,34 +178,66 @@ export function TrackOrderPage({ initialOrderCode = '', showToast }) {
             <div className="flex-gap" style={{ marginTop: 14, color: 'var(--ink-muted)', fontSize: '0.9rem' }}>
               <MapPinIcon size={16} />
               <span>
-                <strong style={{ color: 'var(--ink)' }}>Entrega:</strong> {order.address_street},{' '}
-                {order.address_number}
-                {order.address_complement ? ` (${order.address_complement})` : ''} —{' '}
-                <strong style={{ color: 'var(--ink)' }}>{order.neighborhood_snapshot}</strong>
+                <strong style={{ color: 'var(--ink)' }}>
+                  {order.delivery_summary || `Entrega em ${order.neighborhood_snapshot}`}
+                </strong>
+                {order.fulfillment_type !== 'PICKUP' && order.estimated_minutes
+                  ? ` · Previsão: ~${order.estimated_minutes} min`
+                  : ''}
               </span>
             </div>
 
-            <div className="table-wrap" style={{ marginTop: 16 }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Item</th>
-                    <th>Quantidade</th>
-                    <th>Unitário</th>
-                    <th>Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {order.items.map((item) => (
-                    <tr key={item.id}>
-                      <td>{item.item_name_snapshot}</td>
-                      <td>{item.quantity}</td>
-                      <td>{formatBRL(item.unit_price_snapshot)}</td>
-                      <td>{formatBRL(item.line_total)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div style={{ marginTop: 16 }}>
+              <ResponsiveDataView
+                items={order.items || []}
+                keyExtractor={(item) => item.id}
+                emptyTitle="Nenhum item encontrado neste pedido"
+                columns={[
+                  {
+                    key: 'item',
+                    header: 'Item',
+                    isTitle: true,
+                    cell: (item) => (
+                      <div>
+                        <strong>{item.item_name_snapshot}</strong>
+                        {Array.isArray(item.options_snapshot_json) &&
+                          item.options_snapshot_json.length > 0 && (
+                            <div className="muted" style={{ fontSize: '0.82rem', marginTop: 3 }}>
+                              {item.options_snapshot_json
+                                .map(
+                                  (opt) =>
+                                    `${opt.groupName}: ${opt.optionName}${
+                                      Number(opt.priceDelta) > 0
+                                        ? ` (+${formatBRL(opt.priceDelta)})`
+                                        : ''
+                                    }`
+                                )
+                                .join(' · ')}
+                            </div>
+                          )}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'quantity',
+                    header: 'Quantidade',
+                    cell: (item) => <span className="tabular">{item.quantity}×</span>,
+                  },
+                  {
+                    key: 'unit',
+                    header: 'Unitário',
+                    cell: (item) => (
+                      <span className="tabular">{formatBRL(item.unit_price_snapshot)}</span>
+                    ),
+                  },
+                  {
+                    key: 'total',
+                    header: 'Total',
+                    align: 'right',
+                    cell: (item) => <strong className="tabular">{formatBRL(item.line_total)}</strong>,
+                  },
+                ]}
+              />
             </div>
 
             <div className="summary-rows">
@@ -156,7 +246,11 @@ export function TrackOrderPage({ initialOrderCode = '', showToast }) {
                 <span>{formatBRL(order.subtotal)}</span>
               </div>
               <div className="summary-row">
-                <span>Entrega ({order.neighborhood_snapshot})</span>
+                <span>
+                  {order.fulfillment_type === 'PICKUP'
+                    ? 'Retirada no balcão'
+                    : `Entrega (${order.neighborhood_snapshot})`}
+                </span>
                 <span>{formatBRL(order.delivery_fee)}</span>
               </div>
               {Number(order.discount_amount) > 0 && (
@@ -170,6 +264,38 @@ export function TrackOrderPage({ initialOrderCode = '', showToast }) {
                 <span>{formatBRL(order.total)}</span>
               </div>
             </div>
+
+            {Array.isArray(order.statusHistory) && order.statusHistory.length > 0 && (
+              <div style={{ marginTop: 20, borderTop: '1px solid var(--border)', paddingTop: 16 }}>
+                <h3 style={{ fontSize: '1.05rem', marginBottom: 10 }}>Histórico de status</h3>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {order.statusHistory.map((entry) => {
+                    const toLabel = ORDER_STATUS_META[entry.to_status]?.label || entry.to_status;
+                    const fromLabel = entry.from_status
+                      ? ORDER_STATUS_META[entry.from_status]?.label || entry.from_status
+                      : null;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex-between"
+                        style={{
+                          fontSize: '0.86rem',
+                          padding: '6px 10px',
+                          borderRadius: 8,
+                          background: 'var(--surface-muted, rgba(0,0,0,0.03))',
+                        }}
+                      >
+                        <span>
+                          {fromLabel ? `${fromLabel} → ` : ''}
+                          <strong>{toLabel}</strong>
+                        </span>
+                        <span className="muted tabular">{formatDateTime(entry.created_at)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {order.pix && order.status === 'PENDENTE' && (
               <PixPaymentCard

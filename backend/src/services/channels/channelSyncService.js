@@ -55,22 +55,26 @@ function sanitizeIntegration(row) {
   };
 }
 
-export async function listIntegrations(db) {
+export async function listIntegrations(db, tenantId = 1) {
   const [integrationsRes, queueRes, eventsRes] = await Promise.all([
-    db.query(`SELECT * FROM channel_integrations ORDER BY id ASC`),
+    db.query(`SELECT * FROM channel_integrations WHERE tenant_id = $1 ORDER BY id ASC`, [tenantId]),
     db.query(
       `SELECT q.*, ci.provider, ci.display_name, mi.name AS menu_item_name
        FROM channel_sync_queue q
        JOIN channel_integrations ci ON ci.id = q.integration_id
        LEFT JOIN menu_items mi ON mi.id = q.menu_item_id
+       WHERE q.tenant_id = $1
        ORDER BY q.created_at DESC
-       LIMIT 25`
+       LIMIT 25`,
+      [tenantId]
     ),
     db.query(
       `SELECT id, provider, external_event_id, external_order_id, event_type, source_mode, processed_at, ack_sent_at, created_at
        FROM channel_events
+       WHERE tenant_id = $1
        ORDER BY created_at DESC
-       LIMIT 25`
+       LIMIT 25`,
+      [tenantId]
     ),
   ]);
 
@@ -81,11 +85,11 @@ export async function listIntegrations(db) {
   };
 }
 
-export async function updateIntegration(db, rawProvider, payload = {}) {
+export async function updateIntegration(db, rawProvider, payload = {}, tenantId = 1) {
   const provider = normalizeProvider(rawProvider);
   const { rows: existingRows } = await db.query(
-    `SELECT * FROM channel_integrations WHERE provider = $1 LIMIT 1`,
-    [provider]
+    `SELECT * FROM channel_integrations WHERE provider = $1 AND tenant_id = $2 LIMIT 1`,
+    [provider, tenantId]
   );
   if (existingRows.length === 0) {
     const err = new Error('Integração não encontrada.');
@@ -134,7 +138,7 @@ export async function updateIntegration(db, rawProvider, payload = {}) {
          auto_pause_out_of_stock = $11,
          last_error = NULL,
          updated_at = NOW()
-     WHERE provider = $12
+     WHERE provider = $12 AND tenant_id = $13
      RETURNING *`,
     [
       payload.enabled !== undefined ? Boolean(payload.enabled) : existing.enabled,
@@ -151,6 +155,7 @@ export async function updateIntegration(db, rawProvider, payload = {}) {
         ? Boolean(payload.autoPauseOutOfStock)
         : existing.auto_pause_out_of_stock,
       provider,
+      tenantId,
     ]
   );
 
@@ -171,16 +176,24 @@ function generateChannelOrderCode(provider) {
  */
 export async function ingestChannelEvent(
   db,
-  { provider: rawProvider, externalEventId, externalOrderId, eventType, sourceMode = 'WEBHOOK', payload = {} }
+  {
+    provider: rawProvider,
+    externalEventId,
+    externalOrderId,
+    eventType,
+    sourceMode = 'WEBHOOK',
+    payload = {},
+    tenantId = 1,
+  }
 ) {
   const provider = normalizeProvider(rawProvider);
   const cleanEventId = String(externalEventId || '').trim() || `evt-${crypto.randomBytes(6).toString('hex')}`;
   const cleanEventType = String(eventType || 'PLACED').toUpperCase();
 
   const { rows: insertedEvents } = await db.query(
-    `INSERT INTO channel_events (provider, external_event_id, external_order_id, event_type, source_mode, payload_json)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-     ON CONFLICT (provider, external_event_id) DO NOTHING
+    `INSERT INTO channel_events (provider, external_event_id, external_order_id, event_type, source_mode, payload_json, tenant_id)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+     ON CONFLICT (tenant_id, provider, external_event_id) DO NOTHING
      RETURNING *`,
     [
       provider,
@@ -189,14 +202,15 @@ export async function ingestChannelEvent(
       cleanEventType,
       sourceMode,
       JSON.stringify(payload),
+      tenantId,
     ]
   );
 
   let eventRecord = insertedEvents[0];
   if (!eventRecord) {
     const { rows: existingEvents } = await db.query(
-      `SELECT * FROM channel_events WHERE provider = $1 AND external_event_id = $2 LIMIT 1`,
-      [provider, cleanEventId]
+      `SELECT * FROM channel_events WHERE provider = $1 AND external_event_id = $2 AND tenant_id = $3 LIMIT 1`,
+      [provider, cleanEventId, tenantId]
     );
     const existing = existingEvents[0];
     if (!existing || existing.processed_at) {
@@ -207,8 +221,8 @@ export async function ingestChannelEvent(
 
   if (sourceMode === 'WEBHOOK') {
     await db.query(
-      `UPDATE channel_integrations SET last_webhook_at = NOW(), last_error = NULL WHERE provider = $1`,
-      [provider]
+      `UPDATE channel_integrations SET last_webhook_at = NOW(), last_error = NULL WHERE provider = $1 AND tenant_id = $2`,
+      [provider, tenantId]
     );
   }
 
@@ -216,11 +230,11 @@ export async function ingestChannelEvent(
     const extOrderId = String(externalOrderId || payload.externalOrderId || '');
     if (extOrderId) {
       const { rows: existingOrders } = await db.query(
-        `SELECT id, status FROM orders WHERE source_channel = $1 AND external_order_id = $2 LIMIT 1`,
-        [provider, extOrderId]
+        `SELECT id, status FROM orders WHERE source_channel = $1 AND external_order_id = $2 AND tenant_id = $3 LIMIT 1`,
+        [provider, extOrderId, tenantId]
       );
       if (existingOrders.length > 0 && existingOrders[0].status !== 'CANCELADO') {
-        const canceled = await updateOrderStatus(db, existingOrders[0].id, 'CANCELADO', { skipChannelPush: true });
+        const canceled = await updateOrderStatus(db, existingOrders[0].id, 'CANCELADO', tenantId);
         await db.query(`UPDATE channel_events SET processed_at = NOW() WHERE id = $1`, [eventRecord.id]);
         return { duplicate: false, order: canceled, event: eventRecord };
       }
@@ -238,8 +252,8 @@ export async function ingestChannelEvent(
 
   const txResult = await withTransaction(db, async (client) => {
     const { rows: dupOrders } = await client.query(
-      `SELECT * FROM orders WHERE source_channel = $1 AND external_order_id = $2 LIMIT 1`,
-      [provider, extOrderId]
+      `SELECT * FROM orders WHERE source_channel = $1 AND external_order_id = $2 AND tenant_id = $3 LIMIT 1`,
+      [provider, extOrderId, tenantId]
     );
     if (dupOrders.length > 0) {
       await client.query(`UPDATE channel_events SET processed_at = NOW() WHERE id = $1`, [eventRecord.id]);
@@ -247,8 +261,8 @@ export async function ingestChannelEvent(
     }
 
     const { rows: intRows } = await client.query(
-      `SELECT * FROM channel_integrations WHERE provider = $1 LIMIT 1`,
-      [provider]
+      `SELECT * FROM channel_integrations WHERE provider = $1 AND tenant_id = $2 LIMIT 1`,
+      [provider, tenantId]
     );
     const integration = intRows[0];
 
@@ -260,8 +274,8 @@ export async function ingestChannelEvent(
 
     if (menuIds.length > 0) {
       const { rows: lockedMenus } = await client.query(
-        `SELECT * FROM menu_items WHERE id = ANY($1::int[]) FOR UPDATE`,
-        [menuIds]
+        `SELECT * FROM menu_items WHERE id = ANY($1::int[]) AND tenant_id = $2 ORDER BY id FOR UPDATE`,
+        [menuIds, tenantId]
       );
       for (const m of lockedMenus) menuMap.set(m.id, m);
 
@@ -269,9 +283,10 @@ export async function ingestChannelEvent(
         `SELECT mii.*, si.quantity AS stock_quantity
          FROM menu_item_ingredients mii
          JOIN stock_items si ON si.id = mii.stock_item_id
-         WHERE mii.menu_item_id = ANY($1::int[])
+         WHERE mii.menu_item_id = ANY($1::int[]) AND si.tenant_id = $2
+         ORDER BY si.id
          FOR UPDATE OF si`,
-        [menuIds]
+        [menuIds, tenantId]
       );
       for (const ing of lockedIngs) {
         if (!ingMap.has(ing.menu_item_id)) ingMap.set(ing.menu_item_id, []);
@@ -327,8 +342,8 @@ export async function ingestChannelEvent(
         order_code, customer_name, customer_phone, service_area_id,
         neighborhood_snapshot, address_street, address_number, address_complement,
         payment_method, notes, subtotal, delivery_fee, discount_amount, total,
-        status, stock_deducted, source_channel, external_order_id, external_display_id, stock_conflict
-      ) VALUES ($1,$2,$3,NULL,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,TRUE,$15,$16,$17,$18)
+        status, stock_deducted, source_channel, external_order_id, external_display_id, stock_conflict, tenant_id
+      ) VALUES ($1,$2,$3,NULL,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,TRUE,$15,$16,$17,$18,$19)
       RETURNING *`,
       [
         orderCode,
@@ -349,6 +364,7 @@ export async function ingestChannelEvent(
         extOrderId,
         payload.displayId ? String(payload.displayId) : orderCode,
         stockConflict,
+        tenantId,
       ]
     );
 
@@ -366,12 +382,33 @@ export async function ingestChannelEvent(
       insertedItems.push(itemRows[0]);
     }
 
-    const { touchedStockIds } = await adjustStockForOrder(client, order.id, insertedItems, 'DEDUCT');
+    const { touchedStockIds } = await adjustStockForOrder(
+      client,
+      order.id,
+      insertedItems,
+      'DEDUCT',
+      tenantId,
+      { allowNegativeOverride: true }
+    );
+    await client.query(
+      `INSERT INTO order_status_history (
+        tenant_id, order_id, from_status, to_status, reason, actor_user_id, actor_name, source
+      ) VALUES ($1, $2, NULL, $3, $4, NULL, $5, $6)`,
+      [
+        tenantId,
+        order.id,
+        initialStatus,
+        `Pedido importado via ${provider}`,
+        provider,
+        provider,
+      ]
+    );
     const directSyncs = await enqueueAvailabilitySyncForMenuItems(
       client,
-      insertedItems.map((i) => i.menu_item_id)
+      insertedItems.map((i) => i.menu_item_id),
+      tenantId
     );
-    const cascadeSyncs = await recalculateStockImpact(client, touchedStockIds);
+    const cascadeSyncs = await recalculateStockImpact(client, touchedStockIds, tenantId);
     const queuedSyncs = [...directSyncs, ...cascadeSyncs];
 
     await client.query(`UPDATE channel_events SET processed_at = NOW() WHERE id = $1`, [eventRecord.id]);
@@ -389,23 +426,25 @@ export async function ingestChannelEvent(
 /**
  * Create a realistic sandbox external order to test shared inventory and outbox sync live.
  */
-export async function simulateSandboxOrder(db, rawProvider, options = {}) {
+export async function simulateSandboxOrder(db, rawProvider, options = {}, tenantId = 1) {
   const provider = normalizeProvider(rawProvider);
   const { rows: intRows } = await db.query(
-    `SELECT * FROM channel_integrations WHERE provider = $1 LIMIT 1`,
-    [provider]
+    `SELECT * FROM channel_integrations WHERE provider = $1 AND tenant_id = $2 LIMIT 1`,
+    [provider, tenantId]
   );
   const integration = intRows[0];
 
   let targetItem = null;
   if (options.menuItemId) {
-    const { rows } = await db.query(`SELECT * FROM menu_items WHERE id = $1 LIMIT 1`, [
-      Number(options.menuItemId),
-    ]);
+    const { rows } = await db.query(
+      `SELECT * FROM menu_items WHERE id = $1 AND tenant_id = $2 LIMIT 1`,
+      [Number(options.menuItemId), tenantId]
+    );
     targetItem = rows[0] || null;
   } else {
     const { rows } = await db.query(
-      `SELECT * FROM menu_items ORDER BY available DESC, prepared_quantity DESC, id ASC LIMIT 1`
+      `SELECT * FROM menu_items WHERE tenant_id = $1 ORDER BY available DESC, prepared_quantity DESC, id ASC LIMIT 1`,
+      [tenantId]
     );
     targetItem = rows[0] || null;
   }
@@ -426,6 +465,7 @@ export async function simulateSandboxOrder(db, rawProvider, options = {}) {
     externalOrderId: extOrderId,
     eventType: 'PLACED',
     sourceMode: integration?.receive_mode === 'WEBHOOK' ? 'WEBHOOK' : 'POLLING',
+    tenantId,
     payload: {
       externalOrderId: extOrderId,
       displayId: `#${Math.floor(1000 + Math.random() * 9000)}`,
@@ -451,11 +491,11 @@ export async function simulateSandboxOrder(db, rawProvider, options = {}) {
 /**
  * Drain pending outbox sync tasks and run polling cycle when configured.
  */
-export async function syncChannelNow(db, rawProvider, fetcher = globalThis.fetch) {
+export async function syncChannelNow(db, rawProvider, fetcher = globalThis.fetch, tenantId = 1) {
   const provider = normalizeProvider(rawProvider);
   const { rows: intRows } = await db.query(
-    `SELECT * FROM channel_integrations WHERE provider = $1 LIMIT 1`,
-    [provider]
+    `SELECT * FROM channel_integrations WHERE provider = $1 AND tenant_id = $2 LIMIT 1`,
+    [provider, tenantId]
   );
   if (intRows.length === 0) {
     const err = new Error('Integração não encontrada.');
@@ -524,6 +564,7 @@ export async function syncChannelNow(db, rawProvider, fetcher = globalThis.fetch
           externalOrderId: extOrderId,
           eventType: evt.code || evt.fullCode || evt.eventType || 'PLACED',
           sourceMode: 'POLLING',
+          tenantId,
           payload: details,
         });
         if (extId) ackIds.push(extId);
@@ -533,8 +574,8 @@ export async function syncChannelNow(db, rawProvider, fetcher = globalThis.fetch
         await adapter.ackEvents(integration, ackIds, fetcher);
         await db.query(
           `UPDATE channel_events SET ack_sent_at = NOW()
-           WHERE provider = $1 AND external_event_id = ANY($2::text[])`,
-          [provider, ackIds]
+           WHERE provider = $1 AND tenant_id = $2 AND external_event_id = ANY($3::text[])`,
+          [provider, tenantId, ackIds]
         );
       }
       await db.query(
@@ -561,39 +602,58 @@ export async function syncChannelNow(db, rawProvider, fetcher = globalThis.fetch
   };
 }
 
-export async function syncAllEnabledChannels(db, fetcher = globalThis.fetch) {
+export async function syncAllEnabledChannels(db, fetcher = globalThis.fetch, tenantId = null) {
+  const hasTenant = Number.isInteger(Number(tenantId)) && Number(tenantId) > 0;
   const { rows } = await db.query(
-    `SELECT provider FROM channel_integrations WHERE enabled = TRUE ORDER BY id ASC`
+    `SELECT provider, tenant_id FROM channel_integrations
+     WHERE enabled = TRUE ${hasTenant ? 'AND tenant_id = $1' : ''}
+     ORDER BY id ASC`,
+    hasTenant ? [Number(tenantId)] : []
   );
   const results = [];
   for (const row of rows) {
-    results.push(await syncChannelNow(db, row.provider, fetcher));
+    results.push(await syncChannelNow(db, row.provider, fetcher, row.tenant_id ?? 1));
   }
   return results;
 }
 
-export async function propagateOrderStatusToChannel(db, order, newStatus, fetcher = globalThis.fetch) {
+export async function propagateOrderStatusToChannel(
+  db,
+  order,
+  newStatus,
+  fetcher = globalThis.fetch,
+  tenantId = order?.tenant_id ?? 1
+) {
   if (!order?.source_channel || order.source_channel === 'DOCIE' || !order.external_order_id) {
     return { skipped: true };
   }
 
+  let integrationId = null;
   try {
     const { rows } = await db.query(
-      `SELECT * FROM channel_integrations WHERE provider = $1 LIMIT 1`,
-      [order.source_channel]
+      `SELECT * FROM channel_integrations WHERE provider = $1 AND tenant_id = $2 LIMIT 1`,
+      [order.source_channel, tenantId]
     );
     const integration = rows[0];
     if (!integration || !integration.enabled) return { skipped: true };
+    integrationId = integration.id;
 
     const adapter = getAdapter(order.source_channel);
     const result = await adapter.pushOrderStatus(integration, order.external_order_id, newStatus, fetcher);
     await db.query(`UPDATE channel_integrations SET last_error = NULL WHERE id = $1`, [integration.id]);
     return result;
   } catch (err) {
-    await db.query(`UPDATE channel_integrations SET last_error = $2 WHERE provider = $1`, [
-      order.source_channel,
-      err.message,
-    ]).catch(() => {});
+    if (integrationId) {
+      await db.query(`UPDATE channel_integrations SET last_error = $2 WHERE id = $1`, [
+        integrationId,
+        err.message,
+      ]).catch(() => {});
+    } else {
+      await db.query(
+        `UPDATE channel_integrations SET last_error = $2 WHERE provider = $1 AND tenant_id = $3`,
+        [order.source_channel, err.message, tenantId]
+      ).catch(() => {});
+    }
     return { error: err.message };
   }
 }

@@ -26,6 +26,19 @@ export const ORDER_STATUS_META = {
   CANCELADO: { label: 'Cancelado', color: 'badge-red' },
 };
 
+export const PAYMENT_STATUS_META = {
+  AGUARDANDO_PAGAMENTO: { label: 'Pagamento pendente', color: 'badge-amber', tone: 'warning' },
+  APROVADO: { label: 'Pagamento aprovado', color: 'badge-green', tone: 'success' },
+  RECUSADO: { label: 'Pagamento recusado', color: 'badge-red', tone: 'danger' },
+  ESTORNADO: { label: 'Pagamento estornado', color: 'badge-neutral', tone: 'neutral' },
+  CANCELADO: { label: 'Pagamento cancelado', color: 'badge-red', tone: 'danger' },
+};
+
+export const FULFILLMENT_TYPE_META = {
+  DELIVERY: { label: 'Entrega', color: 'badge-neutral', tone: 'neutral' },
+  PICKUP: { label: 'Retirada no balcão', color: 'badge-purple', tone: 'purple' },
+};
+
 export const SUGGESTION_TYPE_META = {
   COST_INCREASE: { label: 'Aumento de Custo', color: 'badge-red' },
   PROMO_OPPORTUNITY: { label: 'Promoção no Insumo', color: 'badge-green' },

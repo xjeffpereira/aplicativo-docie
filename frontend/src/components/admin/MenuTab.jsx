@@ -1,7 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, resolveAssetUrl } from '../../api/client.js';
 import { formatBRL } from '../../utils/format.js';
 import { CameraIcon, MinusIcon, PatisserieMark, PlusIcon } from '../Icons.jsx';
+import { ConfirmDialog, ResponsiveDataView } from '../ui';
 
 const EMPTY_MENU_FORM = {
   name: '',
@@ -15,6 +16,7 @@ const EMPTY_MENU_FORM = {
   available: true,
   featured: false,
   ingredients: [],
+  optionGroups: [],
 };
 
 const INVENTORY_MODE_LABELS = {
@@ -63,7 +65,28 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
   const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [categories, setCategories] = useState([]);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
+  const [catName, setCatName] = useState('');
+  const [editingCatId, setEditingCatId] = useState(null);
+  const [savingCat, setSavingCat] = useState(false);
+  const [deleteCatTarget, setDeleteCatTarget] = useState(null);
   const fileInputRef = useRef(null);
+
+  const loadCategories = useCallback(async () => {
+    try {
+      const res = await api.getCategories();
+      setCategories(res.categories || []);
+    } catch {
+      // Categories list falls back silently to distinct item categories
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCategories();
+  }, [loadCategories]);
 
   function startEdit(item) {
     setEditingId(item.id);
@@ -82,6 +105,17 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
       ingredients: (item.ingredients || []).map((ing) => ({
         stockItemId: String(ing.stock_item_id),
         quantityRequired: ing.quantity_required,
+      })),
+      optionGroups: (item.optionGroups || []).map((g) => ({
+        name: g.name,
+        required: Boolean(g.required),
+        minSelect: g.min_select ?? 0,
+        maxSelect: g.max_select ?? 1,
+        items: (g.items || []).map((opt) => ({
+          name: opt.name,
+          priceDelta: opt.price_delta ?? 0,
+          available: opt.available !== false,
+        })),
       })),
     });
   }
@@ -135,10 +169,124 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
     }));
   }
 
+  function addOptionGroup() {
+    setForm((prev) => ({
+      ...prev,
+      optionGroups: [
+        ...prev.optionGroups,
+        {
+          name: '',
+          required: false,
+          minSelect: 0,
+          maxSelect: 1,
+          items: [{ name: '', priceDelta: 0, available: true }],
+        },
+      ],
+    }));
+  }
+
+  function updateOptionGroup(gIdx, patch) {
+    setForm((prev) => ({
+      ...prev,
+      optionGroups: prev.optionGroups.map((g, i) => (i === gIdx ? { ...g, ...patch } : g)),
+    }));
+  }
+
+  function removeOptionGroup(gIdx) {
+    setForm((prev) => ({
+      ...prev,
+      optionGroups: prev.optionGroups.filter((_, i) => i !== gIdx),
+    }));
+  }
+
+  function addOptionItem(gIdx) {
+    setForm((prev) => ({
+      ...prev,
+      optionGroups: prev.optionGroups.map((g, i) =>
+        i === gIdx
+          ? { ...g, items: [...g.items, { name: '', priceDelta: 0, available: true }] }
+          : g
+      ),
+    }));
+  }
+
+  function updateOptionItem(gIdx, oIdx, patch) {
+    setForm((prev) => ({
+      ...prev,
+      optionGroups: prev.optionGroups.map((g, i) =>
+        i === gIdx
+          ? { ...g, items: g.items.map((opt, j) => (j === oIdx ? { ...opt, ...patch } : opt)) }
+          : g
+      ),
+    }));
+  }
+
+  function removeOptionItem(gIdx, oIdx) {
+    setForm((prev) => ({
+      ...prev,
+      optionGroups: prev.optionGroups.map((g, i) =>
+        i === gIdx ? { ...g, items: g.items.filter((_, j) => j !== oIdx) } : g
+      ),
+    }));
+  }
+
+  async function handleSaveCategory(e) {
+    e.preventDefault();
+    if (!catName.trim()) return;
+    try {
+      setSavingCat(true);
+      if (editingCatId) {
+        await api.updateCategory(editingCatId, { name: catName.trim() });
+        showToast('Categoria atualizada.', 'success');
+      } else {
+        await api.createCategory({ name: catName.trim() });
+        showToast('Categoria criada.', 'success');
+      }
+      setCatName('');
+      setEditingCatId(null);
+      await Promise.all([loadCategories(), onReload()]);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setSavingCat(false);
+    }
+  }
+
+  async function confirmDeleteCategory() {
+    if (!deleteCatTarget) return;
+    try {
+      setDeleting(true);
+      await api.deleteCategory(deleteCatTarget.id);
+      showToast('Categoria removida.', 'success');
+      setDeleteCatTarget(null);
+      await loadCategories();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     try {
       setSaving(true);
+      const cleanOptionGroups = (form.optionGroups || [])
+        .filter((g) => g.name && g.name.trim())
+        .map((g) => ({
+          name: g.name.trim(),
+          required: Boolean(g.required),
+          minSelect: Number(g.minSelect || 0),
+          maxSelect: Math.max(1, Number(g.maxSelect || 1)),
+          items: (g.items || [])
+            .filter((opt) => opt.name && opt.name.trim())
+            .map((opt) => ({
+              name: opt.name.trim(),
+              priceDelta: Number(opt.priceDelta || 0),
+              available: opt.available !== false,
+            })),
+        }));
+
       const payload = {
         ...form,
         salePrice: Number(form.salePrice),
@@ -150,6 +298,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
             stockItemId: Number(i.stockItemId),
             quantityRequired: Number(i.quantityRequired),
           })),
+        optionGroups: cleanOptionGroups,
       };
 
       if (editingId) {
@@ -160,7 +309,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
         showToast('Produto adicionado ao cardápio.', 'success');
       }
       resetForm();
-      await onReload();
+      await Promise.all([onReload(), loadCategories()]);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -179,7 +328,7 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
 
   async function toggleAvailability(item) {
     try {
-      await api.updateMenuItem(item.id, { available: !item.available });
+      await api.updateMenuAvailability(item.id, !item.available);
       showToast(
         `${item.name} marcado como ${!item.available ? 'disponível' : 'indisponível'}.`,
         'success'
@@ -190,14 +339,18 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
     }
   }
 
-  async function handleDelete(item) {
-    if (!window.confirm(`Remover "${item.name}" do cardápio?`)) return;
+  async function confirmDelete() {
+    if (!deleteTarget) return;
     try {
-      await api.deleteMenuItem(item.id);
+      setDeleting(true);
+      await api.deleteMenuItem(deleteTarget.id);
       showToast('Item removido do cardápio.', 'success');
+      setDeleteTarget(null);
       await onReload();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -233,10 +386,17 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
             <div className="field">
               <label>Categoria</label>
               <input
+                list="menu-categories-list"
                 className="input"
                 value={form.category}
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
+                placeholder="Ex: Brigadeiros"
               />
+              <datalist id="menu-categories-list">
+                {categories.map((cat) => (
+                  <option key={cat.id} value={cat.name} />
+                ))}
+              </datalist>
             </div>
             <div className="field">
               <label>Preço de venda (R$) *</label>
@@ -410,6 +570,11 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
                       <span className="muted" style={{ minWidth: 36 }}>
                         {stock?.unit || ''}
                       </span>
+                      {stock && (
+                        <span className="muted tabular" style={{ minWidth: 72 }}>
+                          {formatBRL(Number(stock.unit_cost) * Number(row.quantityRequired || 0))}
+                        </span>
+                      )}
                       <button
                         type="button"
                         className="btn btn-danger btn-sm"
@@ -424,12 +589,243 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
             )}
           </div>
 
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+            <div className="flex-between" style={{ marginBottom: 10 }}>
+              <strong>Adicionais e grupos de opções (opcional)</strong>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={addOptionGroup}>
+                <PlusIcon size={14} />
+                Adicionar grupo
+              </button>
+            </div>
+
+            {form.optionGroups.length === 0 ? (
+              <p className="muted">Nenhum grupo de adicionais configurado para este produto.</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {form.optionGroups.map((group, gIdx) => (
+                  <div
+                    key={gIdx}
+                    style={{
+                      padding: 12,
+                      border: '1px solid var(--border)',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--bg)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                    }}
+                  >
+                    <div className="form-grid">
+                      <div className="field">
+                        <label>Nome do grupo *</label>
+                        <input
+                          className="input"
+                          value={group.name}
+                          placeholder="Ex: Cobertura extra"
+                          onChange={(e) => updateOptionGroup(gIdx, { name: e.target.value })}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Seleção mín. / máx.</label>
+                        <div className="flex-gap">
+                          <input
+                            type="number"
+                            min="0"
+                            className="input"
+                            style={{ width: 80 }}
+                            value={group.minSelect}
+                            onChange={(e) => updateOptionGroup(gIdx, { minSelect: e.target.value })}
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            className="input"
+                            style={{ width: 80 }}
+                            value={group.maxSelect}
+                            onChange={(e) => updateOptionGroup(gIdx, { maxSelect: e.target.value })}
+                          />
+                        </div>
+                      </div>
+                      <div className="field" style={{ justifyContent: 'flex-end' }}>
+                        <div className="flex-between">
+                          <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.84rem' }}>
+                            <input
+                              type="checkbox"
+                              checked={group.required}
+                              onChange={(e) => {
+                                const isReq = e.target.checked;
+                                const nextMin = isReq
+                                  ? Math.max(1, Number(group.minSelect || 0))
+                                  : Number(group.minSelect || 0);
+                                const nextMax = Math.max(nextMin || 1, Number(group.maxSelect || 1));
+                                updateOptionGroup(gIdx, {
+                                  required: isReq,
+                                  minSelect: nextMin,
+                                  maxSelect: nextMax,
+                                });
+                              }}
+                            />
+                            Obrigatório
+                          </label>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => removeOptionGroup(gIdx)}
+                          >
+                            Remover grupo
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {(group.items || []).map((opt, oIdx) => (
+                        <div key={oIdx} className="ingredient-row">
+                          <input
+                            className="input ingredient-select"
+                            placeholder="Nome da opção (ex: Granulado belga)"
+                            value={opt.name}
+                            onChange={(e) =>
+                              updateOptionItem(gIdx, oIdx, { name: e.target.value })
+                            }
+                          />
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            className="input ingredient-qty"
+                            placeholder="R$ acréscimo"
+                            value={opt.priceDelta}
+                            onChange={(e) =>
+                              updateOptionItem(gIdx, oIdx, { priceDelta: e.target.value })
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => removeOptionItem(gIdx, oIdx)}
+                          >
+                            Remover
+                          </button>
+                        </div>
+                      ))}
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => addOptionItem(gIdx)}
+                        >
+                          <PlusIcon size={13} />
+                          Nova opção neste grupo
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end' }}>
             <button type="submit" className="btn btn-primary" disabled={saving}>
               {saving ? 'Salvando...' : editingId ? 'Salvar produto' : 'Cadastrar no cardápio'}
             </button>
           </div>
         </form>
+      )}
+
+      {categoriesOpen && (
+        <div className="card">
+          <div className="flex-between" style={{ marginBottom: 12 }}>
+            <div>
+              <h3 style={{ fontSize: '1.35rem' }}>Categorias do cardápio</h3>
+              <p className="muted" style={{ margin: '4px 0 0' }}>
+                Organize as seções exibidas na loja online.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setCategoriesOpen(false)}
+            >
+              Fechar categorias
+            </button>
+          </div>
+          <form onSubmit={handleSaveCategory} className="flex-gap" style={{ marginBottom: 14 }}>
+            <input
+              className="input"
+              style={{ flex: '1 1 220px' }}
+              required
+              placeholder="Nome da categoria (ex: Bolos no Pote)"
+              value={catName}
+              onChange={(e) => setCatName(e.target.value)}
+            />
+            <button type="submit" className="btn btn-primary btn-sm" disabled={savingCat}>
+              {savingCat ? 'Salvando...' : editingCatId ? 'Atualizar categoria' : 'Criar categoria'}
+            </button>
+            {editingCatId && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setEditingCatId(null);
+                  setCatName('');
+                }}
+              >
+                Cancelar
+              </button>
+            )}
+          </form>
+          <ResponsiveDataView
+            items={categories}
+            keyExtractor={(c) => c.id}
+            emptyTitle="Nenhuma categoria cadastrada"
+            columns={[
+              {
+                key: 'name',
+                header: 'Categoria',
+                isTitle: true,
+                cell: (c) => (
+                  <div>
+                    <strong>{c.name}</strong>
+                    <div className="muted">{c.slug}</div>
+                  </div>
+                ),
+              },
+              {
+                key: 'count',
+                header: 'Produtos',
+                cell: (c) => <span className="tabular">{c.items_count ?? 0}</span>,
+              },
+              {
+                key: 'actions',
+                header: 'Ações',
+                isActions: true,
+                cell: (c) => (
+                  <div className="flex-gap">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setEditingCatId(c.id);
+                        setCatName(c.name);
+                      }}
+                    >
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => setDeleteCatTarget(c)}
+                    >
+                      Excluir
+                    </button>
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </div>
       )}
 
       <div className="card">
@@ -440,166 +836,221 @@ export function MenuTab({ menuItems, stockItems, onReload, showToast }) {
               Controle disponibilidade, custo por ficha técnica e margem real de cada produto.
             </p>
           </div>
-          {!formOpen && (
+          <div className="flex-gap">
             <button
               type="button"
-              className="btn btn-primary"
-              onClick={() => {
-                setEditingId(null);
-                setForm(EMPTY_MENU_FORM);
-                setFormOpen(true);
-              }}
+              className="btn btn-secondary"
+              onClick={() => setCategoriesOpen((prev) => !prev)}
             >
-              <PlusIcon size={15} />
-              Novo produto
+              Categorias ({categories.length})
             </button>
-          )}
+            {!formOpen && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setEditingId(null);
+                  setForm(EMPTY_MENU_FORM);
+                  setFormOpen(true);
+                }}
+              >
+                <PlusIcon size={15} />
+                Novo produto
+              </button>
+            )}
+          </div>
         </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Produto</th>
-                <th>Preparados</th>
-                <th>Ficha técnica</th>
-                <th>Custo calc.</th>
-                <th>Venda e margem</th>
-                <th>Preço sugerido</th>
-                <th>Ações</th>
-              </tr>
-            </thead>
-            <tbody>
-              {menuItems.map((item) => (
-                <tr key={item.id}>
-                  <td>
-                    <div className="flex-gap" style={{ alignItems: 'center', flexWrap: 'nowrap' }}>
-                      <div className="menu-table-thumb">
-                        {item.image_url ? (
-                          <img
-                            src={resolveAssetUrl(item.image_url)}
-                            alt={item.name}
-                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                          />
-                        ) : (
-                          <PatisserieMark size={22} />
-                        )}
-                      </div>
-                      <div>
-                        <strong>{item.name}</strong>
-                        <div className="muted">{item.category}</div>
-                        <div className="flex-gap" style={{ marginTop: 4 }}>
-                          <span className={`badge ${item.available ? 'badge-green' : 'badge-red'}`}>
-                            {item.available ? 'Disponível' : 'Pausado'}
-                          </span>
-                          <span className="badge badge-neutral">
-                            {INVENTORY_MODE_LABELS[item.inventory_mode] || 'Híbrido'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      <span
-                        className={`badge ${
-                          Number(item.prepared_quantity || 0) === 0
-                            ? 'badge-neutral'
-                            : Number(item.prepared_quantity) <= 3
-                            ? 'badge-amber'
-                            : 'badge-green'
-                        }`}
-                      >
-                        {Number(item.prepared_quantity || 0)} pronto(s)
-                      </span>
-                      <div className="qty-control" style={{ width: 'fit-content' }}>
-                        <button
-                          type="button"
-                          aria-label={`Diminuir preparados de ${item.name}`}
-                          onClick={() => adjustPrepared(item, -1)}
-                        >
-                          <MinusIcon size={13} />
-                        </button>
-                        <span className="qty-value">{Number(item.prepared_quantity || 0)}</span>
-                        <button
-                          type="button"
-                          aria-label={`Aumentar preparados de ${item.name}`}
-                          onClick={() => adjustPrepared(item, 1)}
-                        >
-                          <PlusIcon size={13} />
-                        </button>
-                      </div>
-                    </div>
-                  </td>
-                  <td>
-                    {(item.ingredients || []).length === 0 ? (
-                      <span className="muted">Sem receita</span>
-                    ) : (
-                      item.ingredients.map((ing) => (
-                        <div key={ing.id} className="muted">
-                          {ing.quantity_required} {ing.stock_unit} de {ing.stock_name}
-                        </div>
-                      ))
-                    )}
-                  </td>
-                  <td>
-                    <strong>{formatBRL(item.calculatedCost)}</strong>
-                  </td>
-                  <td>
-                    <div>
-                      <strong>{formatBRL(item.sale_price)}</strong>
-                    </div>
-                    <div className="muted">
-                      Margem: <strong>{item.currentMarginPct}%</strong> (alvo {item.target_margin_pct}%)
-                    </div>
-                    <div className="margin-bar">
-                      <div
-                        className="margin-bar-fill"
-                        style={{
-                          width: `${Math.max(0, Math.min(100, Number(item.currentMarginPct)))}%`,
-                          background:
-                            Number(item.currentMarginPct) >= Number(item.target_margin_pct)
-                              ? 'var(--green)'
-                              : Number(item.currentMarginPct) >= Number(item.target_margin_pct) - 10
-                              ? 'var(--gold)'
-                              : 'var(--red)',
-                        }}
+        <ResponsiveDataView
+          items={menuItems}
+          keyExtractor={(item) => item.id}
+          emptyTitle="Nenhum produto cadastrado no cardápio"
+          emptyDescription="Clique em Novo produto para adicionar itens e vincular fichas técnicas de insumos."
+          columns={[
+            {
+              key: 'product',
+              header: 'Produto',
+              isTitle: true,
+              cell: (item) => (
+                <div className="flex-gap" style={{ alignItems: 'center', flexWrap: 'nowrap' }}>
+                  <div className="menu-table-thumb">
+                    {item.image_url ? (
+                      <img
+                        src={resolveAssetUrl(item.image_url)}
+                        alt={item.name}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                       />
+                    ) : (
+                      <PatisserieMark size={22} />
+                    )}
+                  </div>
+                  <div>
+                    <strong>{item.name}</strong>
+                    <div className="muted">{item.category}</div>
+                    <div className="flex-gap" style={{ marginTop: 4 }}>
+                      <span className={`badge ${item.available ? 'badge-green' : 'badge-red'}`}>
+                        {item.available ? 'Disponível' : 'Pausado'}
+                      </span>
+                      <span className="badge badge-neutral">
+                        {INVENTORY_MODE_LABELS[item.inventory_mode] || 'Híbrido'}
+                      </span>
+                      {(item.optionGroups || []).length > 0 && (
+                        <span className="badge badge-purple">
+                          {item.optionGroups.length} grupo(s) de adicionais
+                        </span>
+                      )}
                     </div>
-                  </td>
-                  <td>
-                    <strong>{formatBRL(item.suggestedPrice)}</strong>
-                  </td>
-                  <td>
-                    <div className="flex-gap">
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => toggleAvailability(item)}
-                      >
-                        {item.available ? 'Pausar' : 'Ativar'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => startEdit(item)}
-                      >
-                        Editar
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => handleDelete(item)}
-                      >
-                        Excluir
-                      </button>
+                  </div>
+                </div>
+              ),
+            },
+            {
+              key: 'prepared',
+              header: 'Preparados',
+              cell: (item) => (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <span
+                    className={`badge ${
+                      Number(item.prepared_quantity || 0) === 0
+                        ? 'badge-neutral'
+                        : Number(item.prepared_quantity) <= 3
+                        ? 'badge-amber'
+                        : 'badge-green'
+                    }`}
+                  >
+                    {Number(item.prepared_quantity || 0)} pronto(s)
+                  </span>
+                  <div className="qty-control" style={{ width: 'fit-content' }}>
+                    <button
+                      type="button"
+                      aria-label={`Diminuir preparados de ${item.name}`}
+                      onClick={() => adjustPrepared(item, -1)}
+                    >
+                      <MinusIcon size={13} />
+                    </button>
+                    <span className="qty-value">{Number(item.prepared_quantity || 0)}</span>
+                    <button
+                      type="button"
+                      aria-label={`Aumentar preparados de ${item.name}`}
+                      onClick={() => adjustPrepared(item, 1)}
+                    >
+                      <PlusIcon size={13} />
+                    </button>
+                  </div>
+                </div>
+              ),
+            },
+            {
+              key: 'recipe',
+              header: 'Ficha técnica',
+              cell: (item) =>
+                (item.ingredients || []).length === 0 ? (
+                  <span className="muted">Sem receita</span>
+                ) : (
+                  item.ingredients.map((ing) => (
+                    <div key={ing.id} className="muted">
+                      {ing.quantity_required} {ing.stock_unit} de {ing.stock_name}
+                      {ing.line_cost !== undefined && (
+                        <span className="tabular"> ({formatBRL(ing.line_cost)})</span>
+                      )}
                     </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  ))
+                ),
+            },
+            {
+              key: 'cost',
+              header: 'Custo calc.',
+              cell: (item) => <strong className="tabular">{formatBRL(item.calculatedCost)}</strong>,
+            },
+            {
+              key: 'sale',
+              header: 'Venda e margem',
+              cell: (item) => (
+                <div>
+                  <div>
+                    <strong className="tabular">{formatBRL(item.sale_price)}</strong>
+                  </div>
+                  <div className="muted">
+                    Margem: <strong>{item.currentMarginPct}%</strong> (alvo {item.target_margin_pct}%)
+                  </div>
+                  <div className="margin-bar">
+                    <div
+                      className="margin-bar-fill"
+                      style={{
+                        width: `${Math.max(0, Math.min(100, Number(item.currentMarginPct)))}%`,
+                        background:
+                          Number(item.currentMarginPct) >= Number(item.target_margin_pct)
+                            ? 'var(--green)'
+                            : Number(item.currentMarginPct) >= Number(item.target_margin_pct) - 10
+                            ? 'var(--gold)'
+                            : 'var(--red)',
+                      }}
+                    />
+                  </div>
+                </div>
+              ),
+            },
+            {
+              key: 'suggested',
+              header: 'Preço sugerido',
+              cell: (item) => <strong className="tabular">{formatBRL(item.suggestedPrice)}</strong>,
+            },
+            {
+              key: 'actions',
+              header: 'Ações',
+              isActions: true,
+              cell: (item) => (
+                <div className="flex-gap">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => toggleAvailability(item)}
+                  >
+                    {item.available ? 'Pausar' : 'Ativar'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => startEdit(item)}
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => setDeleteTarget(item)}
+                  >
+                    Excluir
+                  </button>
+                </div>
+              ),
+            },
+          ]}
+        />
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`Remover "${deleteTarget?.name || ''}"?`}
+        description="O produto será removido do cardápio da loja."
+        confirmLabel="Excluir produto"
+        cancelLabel="Cancelar"
+        tone="danger"
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteCatTarget)}
+        title={`Excluir a categoria "${deleteCatTarget?.name || ''}"?`}
+        description="Só é possível excluir categorias sem produtos vinculados."
+        confirmLabel="Excluir categoria"
+        cancelLabel="Cancelar"
+        tone="danger"
+        loading={deleting}
+        onCancel={() => setDeleteCatTarget(null)}
+        onConfirm={confirmDeleteCategory}
+      />
     </div>
   );
 }

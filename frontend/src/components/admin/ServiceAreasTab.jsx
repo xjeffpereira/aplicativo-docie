@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { api } from '../../api/client.js';
 import { formatBRL } from '../../utils/format.js';
+import { ConfirmDialog, ResponsiveDataView } from '../ui';
 
 const EMPTY_AREA = {
   neighborhood: '',
@@ -29,6 +30,8 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
   const [globalFreeMin, setGlobalFreeMin] = useState('80');
   const [onlyActiveAreas, setOnlyActiveAreas] = useState(true);
   const [applyingGlobal, setApplyingGlobal] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   function startEdit(area) {
     setEditingId(area.id);
@@ -109,14 +112,18 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
     }
   }
 
-  async function handleDelete(area) {
-    if (!window.confirm(`Excluir o bairro "${area.neighborhood}"?`)) return;
+  async function confirmDelete() {
+    if (!deleteTarget) return;
     try {
-      await api.deleteServiceArea(area.id);
+      setDeleting(true);
+      await api.deleteServiceArea(deleteTarget.id);
       showToast('Bairro removido.', 'success');
+      setDeleteTarget(null);
       await onReload();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -277,70 +284,95 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
 
       <div className="card">
         <h2 style={{ marginBottom: 14, fontSize: '1.55rem' }}>Bairros cadastrados</h2>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Bairro e cidade</th>
-                <th>Taxa de entrega</th>
-                <th>Entrega grátis</th>
-                <th>Prazo</th>
-                <th>Status</th>
-                <th>Ações</th>
-              </tr>
-            </thead>
-            <tbody>
-              {areas.map((area) => (
-                <tr key={area.id}>
-                  <td>
-                    <strong>{area.neighborhood}</strong>
-                    <div className="muted">{area.city}</div>
-                  </td>
-                  <td>
-                    <strong>{formatBRL(area.delivery_fee)}</strong>
-                  </td>
-                  <td>
-                    {area.free_shipping_min_order
-                      ? `Acima de ${formatBRL(area.free_shipping_min_order)}`
-                      : '—'}
-                  </td>
-                  <td>{area.estimated_minutes} min</td>
-                  <td>
-                    <span className={`badge ${area.active ? 'badge-green' : 'badge-red'}`}>
-                      {area.active ? 'Ativo' : 'Inativo'}
-                    </span>
-                  </td>
-                  <td>
-                    <div className="flex-gap">
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => toggleActive(area)}
-                      >
-                        {area.active ? 'Desativar' : 'Ativar'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => startEdit(area)}
-                      >
-                        Editar
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => handleDelete(area)}
-                      >
-                        Excluir
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ResponsiveDataView
+          items={areas}
+          keyExtractor={(area) => area.id}
+          emptyTitle="Nenhum bairro cadastrado"
+          emptyDescription="Cadastre um bairro acima para definir taxas e prazos de entrega."
+          columns={[
+            {
+              key: 'neighborhood',
+              header: 'Bairro e cidade',
+              isTitle: true,
+              cell: (area) => (
+                <div>
+                  <strong>{area.neighborhood}</strong>
+                  <div className="muted">{area.city}</div>
+                </div>
+              ),
+            },
+            {
+              key: 'fee',
+              header: 'Taxa de entrega',
+              cell: (area) => <strong className="tabular">{formatBRL(area.delivery_fee)}</strong>,
+            },
+            {
+              key: 'free',
+              header: 'Entrega grátis',
+              cell: (area) =>
+                area.free_shipping_min_order
+                  ? `Acima de ${formatBRL(area.free_shipping_min_order)}`
+                  : '—',
+            },
+            {
+              key: 'eta',
+              header: 'Prazo',
+              cell: (area) => <span className="tabular">{area.estimated_minutes} min</span>,
+            },
+            {
+              key: 'status',
+              header: 'Status',
+              cell: (area) => (
+                <span className={`badge ${area.active ? 'badge-green' : 'badge-red'}`}>
+                  {area.active ? 'Ativo' : 'Inativo'}
+                </span>
+              ),
+            },
+            {
+              key: 'actions',
+              header: 'Ações',
+              isActions: true,
+              cell: (area) => (
+                <div className="flex-gap">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => toggleActive(area)}
+                  >
+                    {area.active ? 'Desativar' : 'Ativar'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => startEdit(area)}
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => setDeleteTarget(area)}
+                  >
+                    Excluir
+                  </button>
+                </div>
+              ),
+            },
+          ]}
+        />
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`Excluir o bairro "${deleteTarget?.neighborhood || ''}"?`}
+        description="Este bairro deixará de aparecer como opção de entrega na sacola."
+        confirmLabel="Excluir bairro"
+        cancelLabel="Cancelar"
+        tone="danger"
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />
     </div>
   );
 }

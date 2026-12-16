@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { api, getAdminToken, resolveAssetUrl, setAdminToken } from '../api/client.js';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { api, resolveAssetUrl } from '../api/client.js';
 import {
   CakeIcon,
   LinkIcon,
   MapPinIcon,
+  MenuIcon,
   PackageIcon,
   PaletteIcon,
   QrCodeIcon,
@@ -11,6 +12,7 @@ import {
   TagIcon,
   TicketIcon,
 } from '../components/Icons.jsx';
+import { Button, Card, Drawer, ErrorState, FormField, LoadingState } from '../components/ui';
 import { CouponsTab } from '../components/admin/CouponsTab.jsx';
 import { IntegrationsTab } from '../components/admin/IntegrationsTab.jsx';
 import { MenuTab } from '../components/admin/MenuTab.jsx';
@@ -23,19 +25,29 @@ import { SuggestionsTab } from '../components/admin/SuggestionsTab.jsx';
 import { formatBRL } from '../utils/format.js';
 import { DEFAULT_STORE_PROFILE } from '../utils/storeThemes.js';
 
+const ADMIN_ONLY_TABS = new Set(['pix', 'integrations', 'profile']);
+
 export function AdminPage({
   showToast,
-  onAuthChange,
+  isAuthenticated = false,
+  currentUser,
+  authChecking = false,
+  authError = '',
+  onRetryAuth,
+  onAuthSuccess,
+  onSessionExpired,
+  onOpenOperations,
   storeProfile = DEFAULT_STORE_PROFILE,
   onStoreProfileChange,
 }) {
-  const [token, setToken] = useState(getAdminToken);
-  const [email, setEmail] = useState('admin@docie.com.br');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [tab, setTab] = useState('orders');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   const [dashboard, setDashboard] = useState(null);
   const [orders, setOrders] = useState([]);
@@ -45,10 +57,18 @@ export function AdminPage({
   const [areas, setAreas] = useState([]);
   const [coupons, setCoupons] = useState([]);
 
-  async function loadAllAdminData() {
-    if (!getAdminToken()) return;
+  const userRole = currentUser?.role;
+  const isOperatorOnly = userRole === 'OPERATOR';
+  const canAccessAdmin = Boolean(
+    userRole && ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole)
+  );
+  const canAccessSettings = Boolean(userRole && ['OWNER', 'ADMIN'].includes(userRole));
+
+  const loadAllAdminData = useCallback(async () => {
+    if (!isAuthenticated || !canAccessAdmin) return;
     try {
       setLoading(true);
+      setLoadError('');
       const [dashRes, ordersRes, stockRes, menuRes, sugRes, areasRes, couponsRes] =
         await Promise.all([
           api.getDashboard(),
@@ -68,33 +88,43 @@ export function AdminPage({
       setAreas(areasRes.areas || []);
       setCoupons(couponsRes.coupons || []);
     } catch (err) {
-      if (err.status === 401 || err.status === 403) {
-        setAdminToken('');
-        setToken('');
-        onAuthChange(false);
+      if (err.status === 401) {
+        onSessionExpired?.();
         showToast('Sessão expirada. Faça login novamente.', 'error');
       } else {
+        setLoadError(err.message || 'Erro ao carregar o painel administrativo.');
         showToast(err.message, 'error');
       }
     } finally {
       setLoading(false);
     }
-  }
+  }, [isAuthenticated, canAccessAdmin, onSessionExpired, showToast]);
 
   useEffect(() => {
-    if (token) {
+    if (!isAuthenticated) {
+      setDashboard(null);
+      setOrders([]);
+      setStockItems([]);
+      setMenuItems([]);
+      setSuggestions([]);
+      setAreas([]);
+      setCoupons([]);
+      setLoadError('');
+      setMobileMenuOpen(false);
+      return;
+    }
+    if (!authChecking && !authError && canAccessAdmin) {
       loadAllAdminData();
     }
-  }, [token]);
+  }, [isAuthenticated, authChecking, authError, canAccessAdmin, loadAllAdminData]);
 
   async function handleLogin(e) {
     e.preventDefault();
     try {
       setLoggingIn(true);
       const res = await api.login(email, password);
-      setAdminToken(res.token);
-      setToken(res.token);
-      onAuthChange(true);
+      setPassword('');
+      onAuthSuccess?.(res.token, res.user);
       showToast(`Bem-vindo, ${res.user.name}.`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
@@ -103,139 +133,275 @@ export function AdminPage({
     }
   }
 
-  if (!token) {
+  const pendingOrders = dashboard?.revenue?.pending_orders_count ?? 0;
+  const lowStockCount = dashboard?.lowStockCount ?? 0;
+  const pendingSuggestions = dashboard?.pendingSuggestionsCount ?? 0;
+
+  const navItems = useMemo(() => {
+    const items = [
+      {
+        id: 'orders',
+        Icon: ReceiptIcon,
+        label: 'Pedidos',
+        count: pendingOrders > 0 ? `${pendingOrders} novo(s)` : orders.length,
+        alert: pendingOrders > 0,
+      },
+      {
+        id: 'stock',
+        Icon: PackageIcon,
+        label: 'Estoque e Radar',
+        count: lowStockCount > 0 ? `${lowStockCount} baixo` : stockItems.length,
+        alert: lowStockCount > 0,
+      },
+      {
+        id: 'menu',
+        Icon: CakeIcon,
+        label: 'Cardápio e Receitas',
+        count: menuItems.length,
+        alert: false,
+      },
+      {
+        id: 'suggestions',
+        Icon: TagIcon,
+        label: 'Sugestões de Preço',
+        count: pendingSuggestions,
+        alert: pendingSuggestions > 0,
+      },
+      {
+        id: 'areas',
+        Icon: MapPinIcon,
+        label: 'Bairros e Entrega',
+        count: areas.length,
+        alert: false,
+      },
+      {
+        id: 'coupons',
+        Icon: TicketIcon,
+        label: 'Cupons',
+        count: coupons.length,
+        alert: false,
+      },
+      {
+        id: 'pix',
+        Icon: QrCodeIcon,
+        label: 'Chave PIX',
+        count: 'Auto',
+        alert: false,
+      },
+      {
+        id: 'integrations',
+        Icon: LinkIcon,
+        label: 'Integrações',
+        count: '2 canais',
+        alert: false,
+      },
+      {
+        id: 'profile',
+        Icon: PaletteIcon,
+        label: 'Identidade e Tema',
+        count: 'Loja',
+        alert: false,
+      },
+    ];
+    return canAccessSettings
+      ? items
+      : items.filter((item) => !ADMIN_ONLY_TABS.has(item.id));
+  }, [
+    canAccessSettings,
+    pendingOrders,
+    orders.length,
+    lowStockCount,
+    stockItems.length,
+    menuItems.length,
+    pendingSuggestions,
+    areas.length,
+    coupons.length,
+  ]);
+
+  useEffect(() => {
+    if (!navItems.some((item) => item.id === tab)) {
+      setTab('orders');
+    }
+  }, [navItems, tab]);
+
+  if (!isAuthenticated) {
     return (
       <main className="container">
         <div className="admin-login-wrap">
-          <form
-            onSubmit={handleLogin}
-            className="card"
-            style={{ display: 'flex', flexDirection: 'column', gap: 16, padding: 28 }}
-          >
-            <div style={{ textAlign: 'center', marginBottom: 4 }}>
-              <div
-                className="brand-monogram"
-                style={{ margin: '0 auto 14px', width: 52, height: 52, fontSize: '1.65rem' }}
-                aria-hidden="true"
-              >
-                {storeProfile?.logo_url ? (
-                  <img src={resolveAssetUrl(storeProfile.logo_url)} alt="" />
-                ) : (
-                  (storeProfile?.store_name || 'D').trim().charAt(0).toUpperCase()
-                )}
+          <form onSubmit={handleLogin}>
+            <Card style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div style={{ textAlign: 'center', marginBottom: 4 }}>
+                <div
+                  className="brand-monogram"
+                  style={{ margin: '0 auto 14px', width: 52, height: 52, fontSize: '1.65rem' }}
+                  aria-hidden="true"
+                >
+                  {storeProfile?.logo_url ? (
+                    <img src={resolveAssetUrl(storeProfile.logo_url)} alt="" />
+                  ) : (
+                    (storeProfile?.store_name || 'D').trim().charAt(0).toUpperCase()
+                  )}
+                </div>
+                <h1 style={{ fontSize: '1.9rem' }}>
+                  {storeProfile?.store_name || DEFAULT_STORE_PROFILE.store_name}
+                </h1>
+                <p className="muted" style={{ marginTop: 6 }}>
+                  Acesse o painel de pedidos, estoque com radar de preços, cardápio, bairros, cupons e identidade da loja.
+                </p>
               </div>
-              <h1 style={{ fontSize: '1.9rem' }}>
-                {storeProfile?.store_name || DEFAULT_STORE_PROFILE.store_name}
-              </h1>
-              <p className="muted" style={{ marginTop: 6 }}>
-                Acesse o painel de pedidos, estoque com radar de preços, cardápio, bairros, cupons e identidade da loja.
-              </p>
-            </div>
-            <div className="field">
-              <label>E-mail do administrador</label>
-              <input
-                type="email"
-                required
-                className="input"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label>Senha</label>
-              <input
-                type="password"
-                required
-                className="input"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-              />
-            </div>
-            <button type="submit" className="btn btn-primary" disabled={loggingIn}>
-              {loggingIn ? 'Entrando...' : 'Entrar no painel'}
-            </button>
-            <p className="muted" style={{ fontSize: '0.78rem', textAlign: 'center', margin: 0 }}>
-              Acesso padrão: <code>admin@docie.com.br</code> / <code>admin123</code>
-            </p>
+              <FormField label="E-mail do administrador" required>
+                <input
+                  type="email"
+                  required
+                  className="input"
+                  autoComplete="email"
+                  placeholder="gestor@sua-loja.com.br"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </FormField>
+              <FormField label="Senha" required>
+                <input
+                  type="password"
+                  required
+                  className="input"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                />
+              </FormField>
+              <Button type="submit" fullWidth size="lg" loading={loggingIn}>
+                {loggingIn ? 'Entrando...' : 'Entrar no painel'}
+              </Button>
+            </Card>
           </form>
         </div>
       </main>
     );
   }
 
-  const pendingOrders = dashboard?.revenue?.pending_orders_count ?? 0;
-  const lowStockCount = dashboard?.lowStockCount ?? 0;
-  const pendingSuggestions = dashboard?.pendingSuggestionsCount ?? 0;
+  if (authChecking) {
+    return (
+      <main className="container" style={{ paddingTop: 28 }}>
+        <LoadingState
+          title="Verificando permissões..."
+          description="Confirmando perfil de acesso ao painel administrativo."
+          rows={3}
+        />
+      </main>
+    );
+  }
 
-  const navItems = [
-    {
-      id: 'orders',
-      Icon: ReceiptIcon,
-      label: 'Pedidos',
-      count: pendingOrders > 0 ? `${pendingOrders} novo(s)` : orders.length,
-      alert: pendingOrders > 0,
-    },
-    {
-      id: 'stock',
-      Icon: PackageIcon,
-      label: 'Estoque e Radar',
-      count: lowStockCount > 0 ? `${lowStockCount} baixo` : stockItems.length,
-      alert: lowStockCount > 0,
-    },
-    {
-      id: 'menu',
-      Icon: CakeIcon,
-      label: 'Cardápio e Receitas',
-      count: menuItems.length,
-      alert: false,
-    },
-    {
-      id: 'suggestions',
-      Icon: TagIcon,
-      label: 'Sugestões de Preço',
-      count: pendingSuggestions,
-      alert: pendingSuggestions > 0,
-    },
-    {
-      id: 'areas',
-      Icon: MapPinIcon,
-      label: 'Bairros e Entrega',
-      count: areas.length,
-      alert: false,
-    },
-    {
-      id: 'coupons',
-      Icon: TicketIcon,
-      label: 'Cupons',
-      count: coupons.length,
-      alert: false,
-    },
-    {
-      id: 'pix',
-      Icon: QrCodeIcon,
-      label: 'Chave PIX',
-      count: 'Auto',
-      alert: false,
-    },
-    {
-      id: 'integrations',
-      Icon: LinkIcon,
-      label: 'Integrações',
-      count: '2 canais',
-      alert: false,
-    },
-    {
-      id: 'profile',
-      Icon: PaletteIcon,
-      label: 'Identidade e Tema',
-      count: 'Loja',
-      alert: false,
-    },
-  ];
+  if (authError || !currentUser) {
+    return (
+      <main className="container" style={{ paddingTop: 28 }}>
+        <ErrorState
+          title="Não foi possível validar sua sessão"
+          message={authError || 'Tente novamente para carregar suas permissões de acesso.'}
+          onRetry={onRetryAuth}
+        />
+      </main>
+    );
+  }
+
+  if (isOperatorOnly || !canAccessAdmin) {
+    return (
+      <main className="container">
+        <div className="admin-login-wrap">
+          <Card
+            title="Acesso de Operação"
+            subtitle="Seu usuário possui perfil operacional, voltado ao acompanhamento rápido da fila de pedidos."
+          >
+            {onOpenOperations && (
+              <Button fullWidth size="lg" onClick={onOpenOperations}>
+                Ir para fila de pedidos
+              </Button>
+            )}
+          </Card>
+        </div>
+      </main>
+    );
+  }
+
+  const activeNavItem = navItems.find((item) => item.id === tab) || navItems[0];
+
+  function selectTab(nextTab) {
+    setTab(nextTab);
+    setMobileMenuOpen(false);
+  }
 
   return (
     <div className="admin-shell">
+      <div className="admin-mobile-bar">
+        <div className="admin-mobile-current">
+          <span className="admin-mobile-kicker">Gestão da loja</span>
+          <span className="admin-mobile-title">{activeNavItem?.label}</span>
+        </div>
+        <div className="flex-gap">
+          {onOpenOperations && (
+            <Button variant="secondary" size="sm" onClick={onOpenOperations}>
+              Operação
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<MenuIcon size={16} />}
+            aria-expanded={mobileMenuOpen}
+            onClick={() => setMobileMenuOpen(true)}
+          >
+            Menu
+            {(pendingOrders > 0 || lowStockCount > 0) && (
+              <span className="admin-menu-alert-pill" aria-label="Alertas pendentes">
+                {pendingOrders + lowStockCount}
+              </span>
+            )}
+          </Button>
+        </div>
+      </div>
+
+      <Drawer
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        title="Seções da gestão"
+        side="left"
+      >
+        <nav className="admin-drawer-nav" aria-label="Menu administrativo">
+          {navItems.map((item) => {
+            const NavIcon = item.Icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`admin-drawer-item ${tab === item.id ? 'active' : ''}`}
+                onClick={() => selectTab(item.id)}
+              >
+                <span className="admin-nav-label">
+                  <NavIcon size={16} />
+                  <span>{item.label}</span>
+                </span>
+                <span className="muted tabular">{item.count}</span>
+              </button>
+            );
+          })}
+          {onOpenOperations && (
+            <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+              <Button
+                variant="secondary"
+                fullWidth
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenOperations();
+                }}
+              >
+                Abrir fila operacional
+              </Button>
+            </div>
+          )}
+        </nav>
+      </Drawer>
+
       <aside className="admin-sidebar">
         <div className="admin-store-status">
           <div className="admin-status-title">
@@ -252,7 +418,7 @@ export function AdminPage({
               key={item.id}
               type="button"
               className={`admin-nav-btn ${tab === item.id ? 'active' : ''}`}
-              onClick={() => setTab(item.id)}
+              onClick={() => selectTab(item.id)}
             >
               <span className="admin-nav-label">
                 <NavIcon size={16} />
@@ -309,11 +475,26 @@ export function AdminPage({
         )}
 
         {loading && orders.length === 0 ? (
-          <div className="card">Carregando painel administrativo...</div>
+          <LoadingState
+            title="Carregando painel administrativo..."
+            description="Sincronizando pedidos, insumos, cardápio, bairros e cupons."
+            rows={4}
+          />
+        ) : loadError && orders.length === 0 ? (
+          <ErrorState
+            title="Erro ao carregar painel"
+            message={loadError}
+            onRetry={loadAllAdminData}
+          />
         ) : (
           <>
             {tab === 'orders' && (
-              <OrdersTab orders={orders} onReload={loadAllAdminData} showToast={showToast} />
+              <OrdersTab
+                orders={orders}
+                onReload={loadAllAdminData}
+                onOpenOperations={onOpenOperations}
+                showToast={showToast}
+              />
             )}
             {tab === 'stock' && (
               <StockTab stockItems={stockItems} onReload={loadAllAdminData} showToast={showToast} />
@@ -339,15 +520,15 @@ export function AdminPage({
             {tab === 'coupons' && (
               <CouponsTab coupons={coupons} onReload={loadAllAdminData} showToast={showToast} />
             )}
-            {tab === 'pix' && <PixSettingsTab showToast={showToast} />}
-            {tab === 'integrations' && (
+            {tab === 'pix' && canAccessSettings && <PixSettingsTab showToast={showToast} />}
+            {tab === 'integrations' && canAccessSettings && (
               <IntegrationsTab
                 menuItems={menuItems}
                 onReloadOrders={loadAllAdminData}
                 showToast={showToast}
               />
             )}
-            {tab === 'profile' && (
+            {tab === 'profile' && canAccessSettings && (
               <StoreProfileTab
                 storeProfile={storeProfile}
                 onStoreProfileChange={onStoreProfileChange}

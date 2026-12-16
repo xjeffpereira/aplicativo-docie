@@ -4,8 +4,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Router } from 'express';
 import { withTransaction } from '../db/pool.js';
-import { requireAdmin } from '../middleware/authMiddleware.js';
+import { ROLE_GROUPS, createAuthenticate, requireRoles } from '../middleware/authMiddleware.js';
+import {
+  createCategory,
+  deleteCategory,
+  enrichMenuItemsWithCosts,
+  ensureCategory,
+  getOptionGroupsByMenuItemIds,
+  listCategories,
+  replaceMenuOptionGroups,
+  updateCategory,
+} from '../services/catalogService.js';
 import { roundCurrency } from '../services/couponService.js';
+import {
+  archiveOrDeleteStockItem,
+  createStockItem,
+  getLowStockAlerts,
+  listStockMovements,
+  recordStockMovement,
+  updateStockItem,
+} from '../services/stockService.js';
 import {
   listIntegrations,
   propagateOrderStatusToChannel,
@@ -18,7 +36,15 @@ import {
   enqueueAvailabilitySyncForMenuItems,
   recalculateStockImpact,
 } from '../services/channels/sharedInventoryService.js';
-import { updateOrderStatus } from '../services/orderService.js';
+import {
+  ALLOWED_FULFILLMENT_TYPES,
+  ORDER_STATUSES,
+  cancelOrder,
+  getAllowedNextStatuses,
+  getOrderDetail,
+  getOrderStatusHistory,
+  updateOrderStatus,
+} from '../services/orderService.js';
 import { generatePixCharge, getStorePixSettings } from '../services/pixService.js';
 import { getPublicStoreProfile, updateStoreProfile } from '../services/storeProfileService.js';
 import {
@@ -42,13 +68,66 @@ function resolveFallbackUploadsDir() {
   }
 }
 
+function resolveAdminRouteRoles(method, reqPath) {
+  const normalizedPath =
+    String(reqPath || '/')
+      .toLowerCase()
+      .replace(/\/+/g, '/')
+      .replace(/\/$/, '') || '/';
+
+  if (normalizedPath.startsWith('/settings') || normalizedPath.startsWith('/integrations')) {
+    return ROLE_GROUPS.ADMIN_ONLY;
+  }
+  const isStaffAllowed =
+    (method === 'GET' &&
+      (normalizedPath === '/dashboard' ||
+        normalizedPath === '/orders' ||
+        /^\/orders\/[^/]+(?:\/history)?$/.test(normalizedPath) ||
+        normalizedPath === '/stock' ||
+        normalizedPath === '/stock/alerts' ||
+        normalizedPath === '/menu' ||
+        normalizedPath === '/categories')) ||
+    (method === 'PATCH' &&
+      (/^\/orders\/[^/]+\/status$/.test(normalizedPath) ||
+        /^\/menu\/[^/]+\/prepared-quantity$/.test(normalizedPath))) ||
+    (method === 'POST' && /^\/orders\/[^/]+\/cancel$/.test(normalizedPath));
+  return isStaffAllowed ? ROLE_GROUPS.STAFF : ROLE_GROUPS.MANAGEMENT;
+}
+
+function getRequestActor(req) {
+  return {
+    id: req.user?.sub || null,
+    name: req.user?.name || req.user?.email || 'Admin',
+  };
+}
+
+function parsePositiveIntId(raw, label = 'ID') {
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num <= 0) {
+    const err = new Error(`${label} inválido.`);
+    err.status = 400;
+    err.code = 'VALIDATION_ERROR';
+    throw err;
+  }
+  return num;
+}
+
 export function createAdminRouter(db, options = {}) {
   const router = Router();
+  const config = options.config || {};
   const fetcher = options.fetcher || globalThis.fetch;
   const disableLocalUploads = Boolean(options.disableLocalUploads);
   const uploadsDir = options.uploadsDir || resolveFallbackUploadsDir();
+  const authenticate = createAuthenticate({
+    getJwtSecret: () => config.jwtSecret,
+    revocationStore: options.revocationStore,
+    allowedOrigins: options.allowedOrigins,
+  });
 
-  router.use(requireAdmin);
+  router.use(authenticate);
+  router.use('/settings', requireRoles(ROLE_GROUPS.ADMIN_ONLY));
+  router.use('/integrations', requireRoles(ROLE_GROUPS.ADMIN_ONLY));
+  router.use((req, res, next) => requireRoles(resolveAdminRouteRoles(req.method, req.path))(req, res, next));
 
   // Image upload for menu items (accepts base64 data URL, saves to /uploads, returns /api/uploads/<file>)
   router.post('/uploads/image', async (req, res, next) => {
@@ -91,10 +170,11 @@ export function createAdminRouter(db, options = {}) {
       }
 
       await db.query(
-        `INSERT INTO uploaded_images (filename, mime_type, data)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (filename) DO UPDATE SET mime_type = EXCLUDED.mime_type, data = EXCLUDED.data`,
-        [filename, mime, buffer]
+        `INSERT INTO uploaded_images (filename, mime_type, data, tenant_id)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (filename) DO UPDATE SET mime_type = EXCLUDED.mime_type, data = EXCLUDED.data
+         WHERE uploaded_images.tenant_id = EXCLUDED.tenant_id`,
+        [filename, mime, buffer, req.tenantId]
       );
 
       res.status(201).json({ url: `/api/uploads/${filename}` });
@@ -104,35 +184,43 @@ export function createAdminRouter(db, options = {}) {
   });
 
   // Dashboard metrics
-  router.get('/dashboard', async (_req, res, next) => {
+  router.get('/dashboard', async (req, res, next) => {
     try {
+      const tenantId = req.tenantId;
       const [ordersRes, revenueRes, lowStockRes, promoStockRes, suggestionsRes] = await Promise.all([
         db.query(
           `SELECT status, COUNT(*)::int AS count
            FROM orders
-           GROUP BY status`
+           WHERE tenant_id = $1
+           GROUP BY status`,
+          [tenantId]
         ),
         db.query(
           `SELECT
              COALESCE(SUM(CASE WHEN status <> 'CANCELADO' THEN total ELSE 0 END), 0) AS total_revenue,
              COUNT(CASE WHEN status <> 'CANCELADO' THEN 1 END)::int AS active_orders_count,
              COUNT(CASE WHEN status = 'PENDENTE' THEN 1 END)::int AS pending_orders_count
-           FROM orders`
+           FROM orders
+           WHERE tenant_id = $1`,
+          [tenantId]
         ),
         db.query(
           `SELECT COUNT(*)::int AS low_stock_count
            FROM stock_items
-           WHERE quantity <= min_quantity`
+           WHERE quantity <= min_quantity AND COALESCE(active, TRUE) = TRUE AND tenant_id = $1`,
+          [tenantId]
         ),
         db.query(
           `SELECT COUNT(*)::int AS promo_found_count
            FROM stock_items
-           WHERE is_promotion_found = TRUE`
+           WHERE is_promotion_found = TRUE AND COALESCE(active, TRUE) = TRUE AND tenant_id = $1`,
+          [tenantId]
         ),
         db.query(
           `SELECT COUNT(*)::int AS pending_suggestions_count
            FROM price_suggestions
-           WHERE status = 'PENDING'`
+           WHERE status = 'PENDING' AND tenant_id = $1`,
+          [tenantId]
         ),
       ]);
 
@@ -151,41 +239,119 @@ export function createAdminRouter(db, options = {}) {
   // --- ORDERS ---
   router.get('/orders', async (req, res, next) => {
     try {
-      const { status } = req.query;
-      const params = [];
-      let whereClause = '';
-      if (status && status !== 'TODOS') {
-        params.push(status);
-        whereClause = 'WHERE o.status = $1';
-      }
+      const tenantId = req.tenantId;
+      const { status, fulfillmentType, search } = req.query;
+      const rawLimit = Number(req.query.limit);
+      const rawOffset = Number(req.query.offset);
+      const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 100;
+      const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
 
+      const params = [tenantId];
+      const conditions = ['o.tenant_id = $1'];
+      if (status && status !== 'TODOS') {
+        const normalizedStatus = String(status).trim().toUpperCase();
+        if (!ORDER_STATUSES.includes(normalizedStatus)) {
+          const err = new Error(
+            `Filtro de status inválido. Use: ${ORDER_STATUSES.join(', ')} ou TODOS.`
+          );
+          err.status = 400;
+          err.code = 'VALIDATION_ERROR';
+          throw err;
+        }
+        params.push(normalizedStatus);
+        conditions.push(`o.status = $${params.length}`);
+      }
+      if (fulfillmentType && fulfillmentType !== 'TODOS') {
+        const normalizedFt = String(fulfillmentType).trim().toUpperCase();
+        if (!ALLOWED_FULFILLMENT_TYPES.includes(normalizedFt)) {
+          const err = new Error(
+            `Filtro de recebimento inválido. Use: ${ALLOWED_FULFILLMENT_TYPES.join(', ')} ou TODOS.`
+          );
+          err.status = 400;
+          err.code = 'VALIDATION_ERROR';
+          throw err;
+        }
+        params.push(normalizedFt);
+        conditions.push(`o.fulfillment_type = $${params.length}`);
+      }
+      if (search && String(search).trim()) {
+        params.push(`%${String(search).trim()}%`);
+        conditions.push(
+          `(o.order_code ILIKE $${params.length} OR o.customer_name ILIKE $${params.length} OR o.customer_phone ILIKE $${params.length})`
+        );
+      }
+      const whereClause = `WHERE ${conditions.join(' AND ')}`;
+
+      const limitParam = `$${params.length + 1}`;
+      const offsetParam = `$${params.length + 2}`;
       const { rows: orders } = await db.query(
         `SELECT o.*, sa.estimated_minutes
          FROM orders o
-         LEFT JOIN service_areas sa ON sa.id = o.service_area_id
+         LEFT JOIN service_areas sa ON sa.id = o.service_area_id AND sa.tenant_id = o.tenant_id
          ${whereClause}
-         ORDER BY o.created_at DESC`,
-        params
+         ORDER BY o.created_at DESC
+         LIMIT ${limitParam} OFFSET ${offsetParam}`,
+        [...params, limit, offset]
       );
 
       const orderIds = orders.map((o) => o.id);
-      let itemsByOrder = new Map();
+      const itemsByOrder = new Map();
+      const historyByOrder = new Map();
       if (orderIds.length > 0) {
-        const { rows: items } = await db.query(
-          `SELECT * FROM order_items WHERE order_id = ANY($1::int[]) ORDER BY id`,
-          [orderIds]
-        );
+        const [{ rows: items }, { rows: historyRows }] = await Promise.all([
+          db.query(`SELECT * FROM order_items WHERE order_id = ANY($1::int[]) ORDER BY id`, [orderIds]),
+          db.query(
+            `SELECT * FROM order_status_history
+             WHERE order_id = ANY($1::int[]) AND tenant_id = $2
+             ORDER BY created_at ASC, id ASC`,
+            [orderIds, tenantId]
+          ),
+        ]);
         for (const item of items) {
           if (!itemsByOrder.has(item.order_id)) {
             itemsByOrder.set(item.order_id, []);
           }
           itemsByOrder.get(item.order_id).push(item);
         }
+        for (const hist of historyRows) {
+          if (!historyByOrder.has(hist.order_id)) {
+            historyByOrder.set(hist.order_id, []);
+          }
+          historyByOrder.get(hist.order_id).push(hist);
+        }
       }
 
       res.json({
-        orders: orders.map((o) => ({ ...o, items: itemsByOrder.get(o.id) || [] })),
+        orders: orders.map((o) => ({
+          ...o,
+          fulfillment_type: o.fulfillment_type || 'DELIVERY',
+          payment_status: o.payment_status || (o.status === 'CANCELADO' ? 'CANCELADO' : 'AGUARDANDO_PAGAMENTO'),
+          items: itemsByOrder.get(o.id) || [],
+          statusHistory: historyByOrder.get(o.id) || [],
+          allowedNextStatuses: getAllowedNextStatuses(o.status, o.fulfillment_type || 'DELIVERY'),
+        })),
+        pagination: { limit, offset, count: orders.length },
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/orders/:id', async (req, res, next) => {
+    try {
+      const orderId = parsePositiveIntId(req.params.id, 'Pedido');
+      const order = await getOrderDetail(db, orderId, req.tenantId);
+      res.json({ order });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/orders/:id/history', async (req, res, next) => {
+    try {
+      const orderId = parsePositiveIntId(req.params.id, 'Pedido');
+      const history = await getOrderStatusHistory(db, orderId, req.tenantId);
+      res.json({ history });
     } catch (err) {
       next(err);
     }
@@ -193,23 +359,51 @@ export function createAdminRouter(db, options = {}) {
 
   router.patch('/orders/:id/status', async (req, res, next) => {
     try {
-      const orderId = Number(req.params.id);
-      const { status } = req.body || {};
-      const order = await updateOrderStatus(db, orderId, status);
-      const channelSync = await propagateOrderStatusToChannel(db, order, status, fetcher);
+      const tenantId = req.tenantId;
+      const orderId = parsePositiveIntId(req.params.id, 'Pedido');
+      const { status, reason } = req.body || {};
+      const order = await updateOrderStatus(db, orderId, status, tenantId, {
+        actor: getRequestActor(req),
+        reason,
+        source: 'OPERACAO',
+      });
+      const channelSync = await propagateOrderStatusToChannel(db, order, order.status, fetcher, tenantId);
       res.json({ order, channelSync });
     } catch (err) {
       next(err);
     }
   });
 
-  // --- STOCK / INVENTORY ---
-  router.get('/stock', async (_req, res, next) => {
+  router.post('/orders/:id/cancel', async (req, res, next) => {
     try {
+      const tenantId = req.tenantId;
+      const orderId = parsePositiveIntId(req.params.id, 'Pedido');
+      const { reason } = req.body || {};
+      const order = await cancelOrder(db, orderId, tenantId, {
+        actor: getRequestActor(req),
+        reason,
+        source: 'OPERACAO',
+      });
+      const channelSync = order.alreadyCancelled
+        ? { synced: false, skipped: 'already_cancelled' }
+        : await propagateOrderStatusToChannel(db, order, 'CANCELADO', fetcher, tenantId);
+      res.json({ order, channelSync, alreadyCancelled: Boolean(order.alreadyCancelled) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- STOCK / INVENTORY ---
+  router.get('/stock', async (req, res, next) => {
+    try {
+      const includeArchived = req.query.includeArchived === 'true';
+      const activeFilter = includeArchived ? '' : 'AND COALESCE(active, TRUE) = TRUE';
       const { rows } = await db.query(
         `SELECT *, (quantity <= min_quantity) AS is_low_stock
          FROM stock_items
-         ORDER BY is_promotion_found DESC, (quantity <= min_quantity) DESC, name ASC`
+         WHERE tenant_id = $1 ${activeFilter}
+         ORDER BY is_promotion_found DESC, (quantity <= min_quantity) DESC, name ASC`,
+        [req.tenantId]
       );
       res.json({ items: rows });
     } catch (err) {
@@ -217,154 +411,83 @@ export function createAdminRouter(db, options = {}) {
     }
   });
 
+  router.get('/stock/alerts', async (req, res, next) => {
+    try {
+      const result = await getLowStockAlerts(db, req.tenantId);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/stock/movements', async (req, res, next) => {
+    try {
+      const { stockItemId, movementType, origin, limit, offset } = req.query;
+      const result = await listStockMovements(
+        db,
+        { stockItemId, movementType, origin, limit, offset },
+        req.tenantId
+      );
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/stock/:id/movements', async (req, res, next) => {
+    try {
+      const stockItemId = parsePositiveIntId(req.params.id, 'ID do insumo');
+      const { movementType, origin, limit, offset } = req.query;
+      const result = await listStockMovements(
+        db,
+        { stockItemId, movementType, origin, limit, offset },
+        req.tenantId
+      );
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/stock', async (req, res, next) => {
     try {
-      const {
-        name,
-        sku,
-        category = 'Ingredientes',
-        unit = 'un',
-        quantity = 0,
-        minQuantity = 0,
-        unitCost = 0,
-        referenceCost,
-        networkSearchQuery,
-        networkSourceUrl,
-        networkMarketplaces,
-        autoSearchEnabled = true,
-      } = req.body || {};
-
-      if (!name?.trim()) {
-        return res.status(400).json({ error: 'Nome do produto de estoque é obrigatório.' });
-      }
-
-      const cleanUnitCost = roundCurrency(unitCost);
-      const cleanRefCost =
-        referenceCost !== undefined && referenceCost !== null && referenceCost !== ''
-          ? roundCurrency(referenceCost)
-          : cleanUnitCost;
-      const marketplacesCsv = normalizeMarketplaces(networkMarketplaces).join(',');
-
-      const { rows } = await db.query(
-        `INSERT INTO stock_items (
-          name, sku, category, unit, quantity, min_quantity, unit_cost,
-          reference_cost, network_search_query, network_source_url, network_marketplaces, auto_search_enabled
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-        RETURNING *`,
-        [
-          name.trim(),
-          sku?.trim() || null,
-          category.trim(),
-          unit.trim(),
-          Number(quantity),
-          Number(minQuantity),
-          cleanUnitCost,
-          cleanRefCost,
-          networkSearchQuery?.trim() || name.trim(),
-          networkSourceUrl?.trim() || null,
-          marketplacesCsv,
-          Boolean(autoSearchEnabled),
-        ]
-      );
-
-      if (Number(quantity) > 0) {
-        await db.query(
-          `INSERT INTO stock_movements (stock_item_id, movement_type, quantity_delta, unit_cost_snapshot, reason)
-           VALUES ($1, 'IN', $2, $3, 'Cadastro inicial no estoque')`,
-          [rows[0].id, Number(quantity), cleanUnitCost]
-        );
-      }
-
-      res.status(201).json({ item: rows[0] });
+      const item = await createStockItem(db, req.body || {}, getRequestActor(req), req.tenantId);
+      res.status(201).json({ item });
     } catch (err) {
+      if (err.code === '23505') {
+        return res.status(409).json({ error: 'Já existe um insumo com este SKU.' });
+      }
       next(err);
     }
   });
 
   router.put('/stock/:id', async (req, res, next) => {
     try {
-      const id = Number(req.params.id);
-      const { rows: existingRows } = await db.query(`SELECT * FROM stock_items WHERE id = $1`, [id]);
-      if (existingRows.length === 0) {
-        return res.status(404).json({ error: 'Item de estoque não encontrado.' });
-      }
-      const existing = existingRows[0];
-
-      const {
-        name = existing.name,
-        sku = existing.sku,
-        category = existing.category,
-        unit = existing.unit,
-        quantity = existing.quantity,
-        minQuantity = existing.min_quantity,
-        unitCost = existing.unit_cost,
-        referenceCost = existing.reference_cost,
-        networkSearchQuery = existing.network_search_query,
-        networkSourceUrl = existing.network_source_url,
-        networkMarketplaces = existing.network_marketplaces,
-        autoSearchEnabled = existing.auto_search_enabled,
-      } = req.body || {};
-
-      const previousCost = Number(existing.unit_cost);
-      const nextCost = roundCurrency(unitCost);
-      const marketplacesCsv = normalizeMarketplaces(networkMarketplaces).join(',');
-
-      const { rows: updated } = await db.query(
-        `UPDATE stock_items
-         SET name = $1,
-             sku = $2,
-             category = $3,
-             unit = $4,
-             quantity = $5,
-             min_quantity = $6,
-             unit_cost = $7,
-             reference_cost = $8,
-             network_search_query = $9,
-             network_source_url = $10,
-             network_marketplaces = $11,
-             auto_search_enabled = $12,
-             updated_at = NOW()
-         WHERE id = $13
-         RETURNING *`,
-        [
-          name.trim(),
-          sku?.trim() || null,
-          category.trim(),
-          unit.trim(),
-          Number(quantity),
-          Number(minQuantity),
-          nextCost,
-          referenceCost !== null && referenceCost !== '' ? roundCurrency(referenceCost) : null,
-          networkSearchQuery?.trim() || null,
-          networkSourceUrl?.trim() || null,
-          marketplacesCsv,
-          Boolean(autoSearchEnabled),
-          id,
-        ]
+      const id = parsePositiveIntId(req.params.id, 'ID do insumo');
+      const result = await updateStockItem(
+        db,
+        id,
+        req.body || {},
+        getRequestActor(req),
+        req.tenantId
       );
-
-      let suggestions = [];
-      if (nextCost !== previousCost) {
-        suggestions = await generateSuggestionsForStockChange(db, id, previousCost, nextCost, {
-          isPromotion: nextCost < previousCost,
-          stockItemName: updated[0].name,
-        });
+      if (result.quantityChanged) {
+        await recalculateStockImpact(db, [id], req.tenantId);
       }
-
-      res.json({ item: updated[0], suggestions });
+      res.json({ item: result.item, suggestions: result.suggestions });
     } catch (err) {
+      if (err.code === '23505') {
+        return res.status(409).json({ error: 'Já existe um insumo com este SKU.' });
+      }
       next(err);
     }
   });
 
   router.delete('/stock/:id', async (req, res, next) => {
     try {
-      const id = Number(req.params.id);
-      const { rows } = await db.query(`DELETE FROM stock_items WHERE id = $1 RETURNING id`, [id]);
-      if (rows.length === 0) {
-        return res.status(404).json({ error: 'Item de estoque não encontrado.' });
-      }
-      res.json({ deleted: true });
+      const id = parsePositiveIntId(req.params.id, 'ID do insumo');
+      const result = await archiveOrDeleteStockItem(db, id, req.tenantId);
+      res.json(result);
     } catch (err) {
       if (err.code === '23503') {
         return res.status(409).json({
@@ -377,38 +500,17 @@ export function createAdminRouter(db, options = {}) {
 
   router.post('/stock/:id/movement', async (req, res, next) => {
     try {
-      const id = Number(req.params.id);
-      const { movementType = 'IN', quantity, reason } = req.body || {};
-      const qty = Number(quantity);
-      if (!Number.isFinite(qty) || qty === 0) {
-        return res.status(400).json({ error: 'Informe uma quantidade válida diferente de zero.' });
-      }
-
-      const delta = movementType === 'OUT' ? -Math.abs(qty) : movementType === 'IN' ? Math.abs(qty) : qty;
-
-      const result = await withTransaction(db, async (client) => {
-        const { rows } = await client.query(
-          `UPDATE stock_items
-           SET quantity = quantity + $1, updated_at = NOW()
-           WHERE id = $2
-           RETURNING *`,
-          [delta, id]
-        );
-        if (rows.length === 0) {
-          const err = new Error('Item de estoque não encontrado.');
-          err.status = 404;
-          throw err;
-        }
-        await client.query(
-          `INSERT INTO stock_movements (stock_item_id, movement_type, quantity_delta, unit_cost_snapshot, reason)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [id, movementType, delta, rows[0].unit_cost, reason?.trim() || 'Movimentação manual']
-        );
-        return rows[0];
-      });
-
-      await recalculateStockImpact(db, [id]);
-      res.json({ item: result });
+      const tenantId = req.tenantId;
+      const id = parsePositiveIntId(req.params.id, 'ID do insumo');
+      const result = await recordStockMovement(
+        db,
+        id,
+        req.body || {},
+        getRequestActor(req),
+        tenantId
+      );
+      await recalculateStockImpact(db, [id], tenantId);
+      res.json(result);
     } catch (err) {
       next(err);
     }
@@ -416,10 +518,12 @@ export function createAdminRouter(db, options = {}) {
 
   router.get('/stock/:id/quotes', async (req, res, next) => {
     try {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do insumo');
       const { rows } = await db.query(
-        `SELECT * FROM stock_price_quotes WHERE stock_item_id = $1 ORDER BY checked_at DESC LIMIT 20`,
-        [id]
+        `SELECT * FROM stock_price_quotes
+         WHERE stock_item_id = $1 AND tenant_id = $2
+         ORDER BY checked_at DESC LIMIT 20`,
+        [id, req.tenantId]
       );
       res.json({ quotes: rows });
     } catch (err) {
@@ -442,18 +546,19 @@ export function createAdminRouter(db, options = {}) {
   });
 
   // Trigger network price lookup for one item (supports custom prompt & marketplaces)
-  router.post('/stock/:id/check-price', async (req, res) => {
+  router.post('/stock/:id/check-price', async (req, res, next) => {
     try {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do insumo');
       const { applyToCost = false, prompt, marketplaces } = req.body || {};
       const result = await checkAndSaveStockItemPrice(
         db,
         id,
-        { applyToCost, prompt, marketplaces },
+        { applyToCost, prompt, marketplaces, tenantId: req.tenantId },
         fetcher
       );
       res.json(result);
     } catch (err) {
+      if (err.status === 400) return next(err);
       res.status(422).json({
         error: err.message,
         marketplaceResults: err.marketplaceResults || [],
@@ -465,7 +570,11 @@ export function createAdminRouter(db, options = {}) {
   router.post('/stock/check-all-prices', async (req, res, next) => {
     try {
       const { applyToCost = false } = req.body || {};
-      const results = await runBatchNetworkPriceCheck(db, { applyToCost }, fetcher);
+      const results = await runBatchNetworkPriceCheck(
+        db,
+        { applyToCost, tenantId: req.tenantId },
+        fetcher
+      );
       res.json({ results });
     } catch (err) {
       next(err);
@@ -475,8 +584,12 @@ export function createAdminRouter(db, options = {}) {
   // Apply latest found network price as the item's unit_cost and generate menu suggestions
   router.post('/stock/:id/apply-network-price', async (req, res, next) => {
     try {
-      const id = Number(req.params.id);
-      const { rows } = await db.query(`SELECT * FROM stock_items WHERE id = $1`, [id]);
+      const tenantId = req.tenantId;
+      const id = parsePositiveIntId(req.params.id, 'ID do insumo');
+      const { rows } = await db.query(
+        `SELECT * FROM stock_items WHERE id = $1 AND tenant_id = $2`,
+        [id, tenantId]
+      );
       if (rows.length === 0) {
         return res.status(404).json({ error: 'Item de estoque não encontrado.' });
       }
@@ -491,9 +604,9 @@ export function createAdminRouter(db, options = {}) {
       const { rows: updated } = await db.query(
         `UPDATE stock_items
          SET unit_cost = $1, updated_at = NOW()
-         WHERE id = $2
+         WHERE id = $2 AND tenant_id = $3
          RETURNING *`,
-        [newCost, id]
+        [newCost, id, tenantId]
       );
 
       await db.query(
@@ -501,11 +614,11 @@ export function createAdminRouter(db, options = {}) {
          SET applied_to_cost = TRUE
          WHERE id = (
            SELECT id FROM stock_price_quotes
-           WHERE stock_item_id = $1
+           WHERE stock_item_id = $1 AND tenant_id = $2
            ORDER BY checked_at DESC
            LIMIT 1
          )`,
-        [id]
+        [id, tenantId]
       );
 
       const suggestions = await generateSuggestionsForStockChange(
@@ -516,6 +629,7 @@ export function createAdminRouter(db, options = {}) {
         {
           isPromotion: item.is_promotion_found || newCost < previousCost,
           stockItemName: item.name,
+          tenantId,
         }
       );
 
@@ -525,51 +639,75 @@ export function createAdminRouter(db, options = {}) {
     }
   });
 
-  // --- MENU & RECIPES (CARDÁPIO + FICHA TÉCNICA) ---
-  router.get('/menu', async (_req, res, next) => {
+  // --- MENU CATEGORIES ---
+  router.get('/categories', async (req, res, next) => {
     try {
+      const categories = await listCategories(db, req.tenantId, { onlyActive: false });
+      res.json({ categories });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/categories', async (req, res, next) => {
+    try {
+      const category = await createCategory(db, req.body || {}, req.tenantId);
+      res.status(201).json({ category });
+    } catch (err) {
+      if (err.code === '23505') {
+        return res.status(409).json({ error: 'Já existe uma categoria com este nome.' });
+      }
+      next(err);
+    }
+  });
+
+  router.put('/categories/:id', async (req, res, next) => {
+    try {
+      const id = parsePositiveIntId(req.params.id, 'ID da categoria');
+      const category = await updateCategory(db, id, req.body || {}, req.tenantId);
+      res.json({ category });
+    } catch (err) {
+      if (err.code === '23505') {
+        return res.status(409).json({ error: 'Já existe uma categoria com este nome.' });
+      }
+      next(err);
+    }
+  });
+
+  router.delete('/categories/:id', async (req, res, next) => {
+    try {
+      const id = parsePositiveIntId(req.params.id, 'ID da categoria');
+      const result = await deleteCategory(db, id, req.tenantId);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- MENU & RECIPES (CARDÁPIO + FICHA TÉCNICA) ---
+  router.get('/menu', async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId;
       const { rows: items } = await db.query(
-        `SELECT * FROM menu_items ORDER BY category ASC, name ASC`
+        `SELECT * FROM menu_items WHERE tenant_id = $1 ORDER BY category ASC, name ASC`,
+        [tenantId]
       );
       const { rows: ingredients } = await db.query(
         `SELECT mii.*, si.name AS stock_name, si.unit AS stock_unit, si.unit_cost AS stock_unit_cost
          FROM menu_item_ingredients mii
          JOIN stock_items si ON si.id = mii.stock_item_id
-         ORDER BY si.name ASC`
+         WHERE si.tenant_id = $1
+         ORDER BY si.name ASC`,
+        [tenantId]
       );
 
-      const ingMap = new Map();
-      for (const ing of ingredients) {
-        if (!ingMap.has(ing.menu_item_id)) ingMap.set(ing.menu_item_id, []);
-        ingMap.get(ing.menu_item_id).push(ing);
-      }
+      const optionGroupsMap = await getOptionGroupsByMenuItemIds(
+        db,
+        items.map((i) => i.id),
+        tenantId
+      );
 
-      const enriched = items.map((item) => {
-        const recipe = ingMap.get(item.id) || [];
-        const calculatedCost = roundCurrency(
-          recipe.reduce(
-            (sum, ing) => sum + Number(ing.quantity_required) * Number(ing.stock_unit_cost),
-            0
-          )
-        );
-        const salePrice = Number(item.sale_price);
-        const currentMarginPct =
-          salePrice > 0 ? roundCurrency(((salePrice - calculatedCost) / salePrice) * 100) : 0;
-        const suggestedPrice =
-          calculatedCost > 0
-            ? calculateSuggestedPrice(calculatedCost, Number(item.target_margin_pct))
-            : salePrice;
-
-        return {
-          ...item,
-          ingredients: recipe,
-          calculatedCost,
-          currentMarginPct,
-          suggestedPrice,
-        };
-      });
-
-      res.json({ items: enriched });
+      res.json({ items: enrichMenuItemsWithCosts(items, ingredients, optionGroupsMap) });
     } catch (err) {
       next(err);
     }
@@ -577,6 +715,7 @@ export function createAdminRouter(db, options = {}) {
 
   router.post('/menu', async (req, res, next) => {
     try {
+      const tenantId = req.tenantId;
       const {
         name,
         category = 'Doces',
@@ -589,50 +728,94 @@ export function createAdminRouter(db, options = {}) {
         available = true,
         featured = false,
         ingredients = [],
+        optionGroups,
       } = req.body || {};
 
       if (!name?.trim() || Number(salePrice) <= 0) {
         return res.status(400).json({ error: 'Nome e preço de venda válido são obrigatórios.' });
       }
 
+      const cleanMargin = Math.min(Math.max(Number(targetMarginPct) || 60, 5), 90);
       const cleanInventoryMode = INVENTORY_MODES.includes(String(inventoryMode).toUpperCase())
         ? String(inventoryMode).toUpperCase()
         : 'HYBRID';
 
+      const dedupIngredients = [];
+      const seenIngIds = new Set();
+      for (const ing of Array.isArray(ingredients) ? ingredients : []) {
+        const stockId = Number(ing?.stockItemId);
+        const qtyReq = Number(String(ing?.quantityRequired ?? 0).replace(',', '.'));
+        if (!stockId || !Number.isFinite(qtyReq) || qtyReq <= 0) continue;
+        if (seenIngIds.has(stockId)) continue;
+        seenIngIds.add(stockId);
+        dedupIngredients.push({ stockItemId: stockId, quantityRequired: qtyReq });
+      }
+
+      const stockIngIds = dedupIngredients.map((i) => i.stockItemId);
+      if (stockIngIds.length > 0) {
+        const { rows: ownedStock } = await db.query(
+          `SELECT id FROM stock_items WHERE id = ANY($1::int[]) AND tenant_id = $2 AND COALESCE(active, TRUE) = TRUE`,
+          [stockIngIds, tenantId]
+        );
+        if (ownedStock.length !== stockIngIds.length) {
+          return res.status(400).json({ error: 'Insumo inválido, arquivado ou não pertence a este estabelecimento.' });
+        }
+      }
+
       const created = await withTransaction(db, async (client) => {
+        const catRecord = await ensureCategory(client, category, tenantId);
         const { rows } = await client.query(
-          `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, prepared_quantity, inventory_mode, image_url, available, featured)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+          `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, prepared_quantity, inventory_mode, image_url, available, featured, tenant_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
            RETURNING *`,
           [
             name.trim(),
-            category.trim(),
+            catRecord?.name || String(category).trim(),
             description?.trim() || null,
             roundCurrency(salePrice),
-            Number(targetMarginPct),
+            cleanMargin,
             Math.max(0, Math.round(Number(preparedQuantity) || 0)),
             cleanInventoryMode,
             imageUrl?.trim() || null,
             Boolean(available),
             Boolean(featured),
+            tenantId,
           ]
         );
         const menuItem = rows[0];
 
-        for (const ing of ingredients) {
-          if (!ing.stockItemId || Number(ing.quantityRequired) <= 0) continue;
+        if (catRecord?.id) {
+          await client.query(
+            `UPDATE menu_items SET category_id = $1 WHERE id = $2 AND tenant_id = $3`,
+            [catRecord.id, menuItem.id, tenantId]
+          );
+          menuItem.category_id = catRecord.id;
+        }
+
+        for (const ing of dedupIngredients) {
           await client.query(
             `INSERT INTO menu_item_ingredients (menu_item_id, stock_item_id, quantity_required)
              VALUES ($1, $2, $3)`,
-            [menuItem.id, Number(ing.stockItemId), Number(ing.quantityRequired)]
+            [menuItem.id, ing.stockItemId, ing.quantityRequired]
           );
+        }
+
+        if (Array.isArray(optionGroups)) {
+          menuItem.optionGroups = await replaceMenuOptionGroups(
+            client,
+            menuItem.id,
+            optionGroups,
+            tenantId
+          );
+        } else {
+          menuItem.optionGroups = [];
         }
 
         return menuItem;
       });
 
-      const cost = await calculateMenuItemCost(db, created.id);
-      await enqueueAvailabilitySyncForMenuItems(db, [created.id]);
+      const cost = await calculateMenuItemCost(db, created.id, tenantId);
+      await enqueueAvailabilitySyncForMenuItems(db, [created.id], tenantId);
       res.status(201).json({ item: { ...created, calculatedCost: cost } });
     } catch (err) {
       next(err);
@@ -641,8 +824,12 @@ export function createAdminRouter(db, options = {}) {
 
   router.put('/menu/:id', async (req, res, next) => {
     try {
-      const id = Number(req.params.id);
-      const { rows: existingRows } = await db.query(`SELECT * FROM menu_items WHERE id = $1`, [id]);
+      const tenantId = req.tenantId;
+      const id = parsePositiveIntId(req.params.id, 'ID do produto');
+      const { rows: existingRows } = await db.query(
+        `SELECT * FROM menu_items WHERE id = $1 AND tenant_id = $2`,
+        [id, tenantId]
+      );
       if (existingRows.length === 0) {
         return res.status(404).json({ error: 'Produto do cardápio não encontrado.' });
       }
@@ -660,13 +847,44 @@ export function createAdminRouter(db, options = {}) {
         available = existing.available,
         featured = existing.featured,
         ingredients,
+        optionGroups,
       } = req.body || {};
 
+      if (!String(name || '').trim() || Number(salePrice) <= 0) {
+        return res.status(400).json({ error: 'Nome e preço de venda válido são obrigatórios.' });
+      }
+
+      const cleanMargin = Math.min(Math.max(Number(targetMarginPct) || 60, 5), 90);
       const cleanInventoryMode = INVENTORY_MODES.includes(String(inventoryMode).toUpperCase())
         ? String(inventoryMode).toUpperCase()
         : 'HYBRID';
 
+      let dedupIngredients = null;
+      if (Array.isArray(ingredients)) {
+        dedupIngredients = [];
+        const seenIngIds = new Set();
+        for (const ing of ingredients) {
+          const stockId = Number(ing?.stockItemId);
+          const qtyReq = Number(String(ing?.quantityRequired ?? 0).replace(',', '.'));
+          if (!stockId || !Number.isFinite(qtyReq) || qtyReq <= 0) continue;
+          if (seenIngIds.has(stockId)) continue;
+          seenIngIds.add(stockId);
+          dedupIngredients.push({ stockItemId: stockId, quantityRequired: qtyReq });
+        }
+        const stockIngIds = dedupIngredients.map((i) => i.stockItemId);
+        if (stockIngIds.length > 0) {
+          const { rows: ownedStock } = await db.query(
+            `SELECT id FROM stock_items WHERE id = ANY($1::int[]) AND tenant_id = $2 AND COALESCE(active, TRUE) = TRUE`,
+            [stockIngIds, tenantId]
+          );
+          if (ownedStock.length !== stockIngIds.length) {
+            return res.status(400).json({ error: 'Insumo inválido, arquivado ou não pertence a este estabelecimento.' });
+          }
+        }
+      }
+
       const updated = await withTransaction(db, async (client) => {
+        const catRecord = await ensureCategory(client, category, tenantId);
         const { rows } = await client.query(
           `UPDATE menu_items
            SET name = $1,
@@ -680,41 +898,110 @@ export function createAdminRouter(db, options = {}) {
                available = $9,
                featured = $10,
                updated_at = NOW()
-           WHERE id = $11
+           WHERE id = $11 AND tenant_id = $12
            RETURNING *`,
           [
-            name.trim(),
-            category.trim(),
+            String(name).trim(),
+            catRecord?.name || String(category).trim(),
             description?.trim() || null,
             roundCurrency(salePrice),
-            Number(targetMarginPct),
+            cleanMargin,
             Math.max(0, Math.round(Number(preparedQuantity) || 0)),
             cleanInventoryMode,
             imageUrl?.trim() || null,
             Boolean(available),
             Boolean(featured),
             id,
+            tenantId,
           ]
         );
 
-        if (Array.isArray(ingredients)) {
+        const updatedItem = rows[0];
+        if (catRecord?.id) {
+          await client.query(
+            `UPDATE menu_items SET category_id = $1 WHERE id = $2 AND tenant_id = $3`,
+            [catRecord.id, id, tenantId]
+          );
+          updatedItem.category_id = catRecord.id;
+        }
+
+        if (Array.isArray(dedupIngredients)) {
           await client.query(`DELETE FROM menu_item_ingredients WHERE menu_item_id = $1`, [id]);
-          for (const ing of ingredients) {
-            if (!ing.stockItemId || Number(ing.quantityRequired) <= 0) continue;
+          for (const ing of dedupIngredients) {
             await client.query(
               `INSERT INTO menu_item_ingredients (menu_item_id, stock_item_id, quantity_required)
                VALUES ($1, $2, $3)`,
-              [id, Number(ing.stockItemId), Number(ing.quantityRequired)]
+              [id, ing.stockItemId, ing.quantityRequired]
             );
           }
         }
 
-        return rows[0];
+        if (Array.isArray(optionGroups)) {
+          updatedItem.optionGroups = await replaceMenuOptionGroups(
+            client,
+            id,
+            optionGroups,
+            tenantId
+          );
+        }
+
+        return updatedItem;
       });
 
-      const cost = await calculateMenuItemCost(db, updated.id);
-      await enqueueAvailabilitySyncForMenuItems(db, [updated.id]);
+      const cost = await calculateMenuItemCost(db, updated.id, tenantId);
+      await enqueueAvailabilitySyncForMenuItems(db, [updated.id], tenantId);
       res.json({ item: { ...updated, calculatedCost: cost } });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/menu/:id/availability', async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId;
+      const id = parsePositiveIntId(req.params.id, 'ID do produto');
+      const { available } = req.body || {};
+      if (typeof available !== 'boolean') {
+        return res.status(400).json({ error: 'Informe available (boolean).' });
+      }
+
+      const { rows: existingRows } = await db.query(
+        `SELECT * FROM menu_items WHERE id = $1 AND tenant_id = $2`,
+        [id, tenantId]
+      );
+      if (existingRows.length === 0) {
+        return res.status(404).json({ error: 'Produto do cardápio não encontrado.' });
+      }
+      if (available && Number(existingRows[0].sale_price) <= 0) {
+        return res.status(400).json({ error: 'Defina um preço de venda maior que zero antes de publicar o produto.' });
+      }
+
+      const { rows } = await db.query(
+        `UPDATE menu_items SET available = $1, updated_at = NOW() WHERE id = $2 AND tenant_id = $3 RETURNING *`,
+        [available, id, tenantId]
+      );
+      await enqueueAvailabilitySyncForMenuItems(db, [id], tenantId);
+      res.json({ item: rows[0] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/menu/:id/option-groups', async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId;
+      const id = parsePositiveIntId(req.params.id, 'ID do produto');
+      const { rows: existingRows } = await db.query(
+        `SELECT id FROM menu_items WHERE id = $1 AND tenant_id = $2`,
+        [id, tenantId]
+      );
+      if (existingRows.length === 0) {
+        return res.status(404).json({ error: 'Produto do cardápio não encontrado.' });
+      }
+      const optionGroups = await withTransaction(db, (client) =>
+        replaceMenuOptionGroups(client, id, req.body?.optionGroups || [], tenantId)
+      );
+      res.json({ optionGroups });
     } catch (err) {
       next(err);
     }
@@ -723,7 +1010,8 @@ export function createAdminRouter(db, options = {}) {
   // Quick update for ready/prepared quantity on a menu item
   router.patch('/menu/:id/prepared-quantity', async (req, res, next) => {
     try {
-      const id = Number(req.params.id);
+      const tenantId = req.tenantId;
+      const id = parsePositiveIntId(req.params.id, 'ID do produto');
       const { preparedQuantity, delta } = req.body || {};
 
       let rows;
@@ -732,25 +1020,25 @@ export function createAdminRouter(db, options = {}) {
         ({ rows } = await db.query(
           `UPDATE menu_items
            SET prepared_quantity = GREATEST(0, prepared_quantity + $1), updated_at = NOW()
-           WHERE id = $2
+           WHERE id = $2 AND tenant_id = $3
            RETURNING *`,
-          [cleanDelta, id]
+          [cleanDelta, id, tenantId]
         ));
       } else {
         const qty = Math.max(0, Math.round(Number(preparedQuantity) || 0));
         ({ rows } = await db.query(
           `UPDATE menu_items
            SET prepared_quantity = $1, updated_at = NOW()
-           WHERE id = $2
+           WHERE id = $2 AND tenant_id = $3
            RETURNING *`,
-          [qty, id]
+          [qty, id, tenantId]
         ));
       }
 
       if (rows.length === 0) {
         return res.status(404).json({ error: 'Produto do cardápio não encontrado.' });
       }
-      await enqueueAvailabilitySyncForMenuItems(db, [id]);
+      await enqueueAvailabilitySyncForMenuItems(db, [id], tenantId);
       res.json({ item: rows[0] });
     } catch (err) {
       next(err);
@@ -759,8 +1047,11 @@ export function createAdminRouter(db, options = {}) {
 
   router.delete('/menu/:id', async (req, res, next) => {
     try {
-      const id = Number(req.params.id);
-      const { rows } = await db.query(`DELETE FROM menu_items WHERE id = $1 RETURNING id`, [id]);
+      const id = parsePositiveIntId(req.params.id, 'ID do produto');
+      const { rows } = await db.query(
+        `DELETE FROM menu_items WHERE id = $1 AND tenant_id = $2 RETURNING id`,
+        [id, req.tenantId]
+      );
       if (rows.length === 0) {
         return res.status(404).json({ error: 'Produto do cardápio não encontrado.' });
       }
@@ -773,13 +1064,15 @@ export function createAdminRouter(db, options = {}) {
   // --- PRICE SUGGESTIONS ---
   router.get('/suggestions', async (req, res, next) => {
     try {
+      const tenantId = req.tenantId;
       const { status = 'PENDING' } = req.query;
-      const params = [];
-      let whereClause = '';
+      const params = [tenantId];
+      const conditions = ['ps.tenant_id = $1'];
       if (status !== 'ALL') {
         params.push(status);
-        whereClause = 'WHERE ps.status = $1';
+        conditions.push(`ps.status = $${params.length}`);
       }
+      const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
       const { rows } = await db.query(
         `SELECT ps.*, mi.name AS menu_item_name, mi.sale_price AS live_sale_price,
@@ -797,9 +1090,11 @@ export function createAdminRouter(db, options = {}) {
     }
   });
 
-  router.post('/suggestions/scan', async (_req, res, next) => {
+  router.post('/suggestions/scan', async (req, res, next) => {
     try {
-      const created = await generateAllMarginSuggestions(db);
+      const rawDiff = Number(req.body?.minDiffPct);
+      const minDiffPct = Number.isFinite(rawDiff) ? Math.min(Math.max(rawDiff, 1), 50) : 3;
+      const created = await generateAllMarginSuggestions(db, minDiffPct, req.tenantId);
       res.json({ createdCount: created.length, suggestions: created });
     } catch (err) {
       next(err);
@@ -808,13 +1103,14 @@ export function createAdminRouter(db, options = {}) {
 
   router.post('/suggestions/:id/apply', async (req, res, next) => {
     try {
+      const tenantId = req.tenantId;
       const id = Number(req.params.id);
       const customPrice = req.body?.customPrice;
 
       const result = await withTransaction(db, async (client) => {
         const { rows } = await client.query(
-          `SELECT * FROM price_suggestions WHERE id = $1 FOR UPDATE`,
-          [id]
+          `SELECT * FROM price_suggestions WHERE id = $1 AND tenant_id = $2 FOR UPDATE`,
+          [id, tenantId]
         );
         if (rows.length === 0) {
           const err = new Error('Sugestão não encontrada.');
@@ -828,16 +1124,16 @@ export function createAdminRouter(db, options = {}) {
             : Number(suggestion.suggested_sale_price);
 
         const { rows: menuRows } = await client.query(
-          `UPDATE menu_items SET sale_price = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
-          [finalPrice, suggestion.menu_item_id]
+          `UPDATE menu_items SET sale_price = $1, updated_at = NOW() WHERE id = $2 AND tenant_id = $3 RETURNING *`,
+          [finalPrice, suggestion.menu_item_id, tenantId]
         );
 
         const { rows: updatedSug } = await client.query(
           `UPDATE price_suggestions
            SET status = 'APPLIED', suggested_sale_price = $1, resolved_at = NOW()
-           WHERE id = $2
+           WHERE id = $2 AND tenant_id = $3
            RETURNING *`,
-          [finalPrice, id]
+          [finalPrice, id, tenantId]
         );
 
         return { suggestion: updatedSug[0], menuItem: menuRows[0] };
@@ -855,9 +1151,9 @@ export function createAdminRouter(db, options = {}) {
       const { rows } = await db.query(
         `UPDATE price_suggestions
          SET status = 'DISMISSED', resolved_at = NOW()
-         WHERE id = $1
+         WHERE id = $1 AND tenant_id = $2
          RETURNING *`,
-        [id]
+        [id, req.tenantId]
       );
       if (rows.length === 0) {
         return res.status(404).json({ error: 'Sugestão não encontrada.' });
@@ -869,10 +1165,11 @@ export function createAdminRouter(db, options = {}) {
   });
 
   // --- SERVICE AREAS (ÁREA DE ATENDIMENTO POR BAIRRO) ---
-  router.get('/service-areas', async (_req, res, next) => {
+  router.get('/service-areas', async (req, res, next) => {
     try {
       const { rows } = await db.query(
-        `SELECT * FROM service_areas ORDER BY active DESC, neighborhood ASC`
+        `SELECT * FROM service_areas WHERE tenant_id = $1 ORDER BY active DESC, neighborhood ASC`,
+        [req.tenantId]
       );
       res.json({ areas: rows });
     } catch (err) {
@@ -895,13 +1192,13 @@ export function createAdminRouter(db, options = {}) {
           .json({ error: 'Informe um valor mínimo válido para entrega grátis.' });
       }
 
-      const whereClause = onlyActive ? 'WHERE active = TRUE' : '';
+      const extraWhere = onlyActive ? 'AND active = TRUE' : '';
       const { rows } = await db.query(
         `UPDATE service_areas
          SET free_shipping_min_order = $1, updated_at = NOW()
-         ${whereClause}
+         WHERE tenant_id = $2 ${extraWhere}
          RETURNING *`,
-        [parsedValue]
+        [parsedValue, req.tenantId]
       );
 
       res.json({ updatedCount: rows.length, areas: rows });
@@ -927,8 +1224,8 @@ export function createAdminRouter(db, options = {}) {
       }
 
       const { rows } = await db.query(
-        `INSERT INTO service_areas (neighborhood, city, delivery_fee, free_shipping_min_order, estimated_minutes, active, notes)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
+        `INSERT INTO service_areas (neighborhood, city, delivery_fee, free_shipping_min_order, estimated_minutes, active, notes, tenant_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
          RETURNING *`,
         [
           neighborhood.trim(),
@@ -940,6 +1237,7 @@ export function createAdminRouter(db, options = {}) {
           Number(estimatedMinutes),
           Boolean(active),
           notes?.trim() || null,
+          req.tenantId,
         ]
       );
 
@@ -954,8 +1252,12 @@ export function createAdminRouter(db, options = {}) {
 
   router.put('/service-areas/:id', async (req, res, next) => {
     try {
+      const tenantId = req.tenantId;
       const id = Number(req.params.id);
-      const { rows: existingRows } = await db.query(`SELECT * FROM service_areas WHERE id = $1`, [id]);
+      const { rows: existingRows } = await db.query(
+        `SELECT * FROM service_areas WHERE id = $1 AND tenant_id = $2`,
+        [id, tenantId]
+      );
       if (existingRows.length === 0) {
         return res.status(404).json({ error: 'Bairro não encontrado.' });
       }
@@ -981,7 +1283,7 @@ export function createAdminRouter(db, options = {}) {
              active = $6,
              notes = $7,
              updated_at = NOW()
-         WHERE id = $8
+         WHERE id = $8 AND tenant_id = $9
          RETURNING *`,
         [
           neighborhood.trim(),
@@ -994,6 +1296,7 @@ export function createAdminRouter(db, options = {}) {
           Boolean(active),
           notes?.trim() || null,
           id,
+          tenantId,
         ]
       );
       res.json({ area: rows[0] });
@@ -1005,7 +1308,10 @@ export function createAdminRouter(db, options = {}) {
   router.delete('/service-areas/:id', async (req, res, next) => {
     try {
       const id = Number(req.params.id);
-      const { rows } = await db.query(`DELETE FROM service_areas WHERE id = $1 RETURNING id`, [id]);
+      const { rows } = await db.query(
+        `DELETE FROM service_areas WHERE id = $1 AND tenant_id = $2 RETURNING id`,
+        [id, req.tenantId]
+      );
       if (rows.length === 0) {
         return res.status(404).json({ error: 'Bairro não encontrado.' });
       }
@@ -1021,9 +1327,12 @@ export function createAdminRouter(db, options = {}) {
   });
 
   // --- COUPONS ---
-  router.get('/coupons', async (_req, res, next) => {
+  router.get('/coupons', async (req, res, next) => {
     try {
-      const { rows } = await db.query(`SELECT * FROM coupons ORDER BY active DESC, created_at DESC`);
+      const { rows } = await db.query(
+        `SELECT * FROM coupons WHERE tenant_id = $1 ORDER BY active DESC, created_at DESC`,
+        [req.tenantId]
+      );
       res.json({ coupons: rows });
     } catch (err) {
       next(err);
@@ -1051,8 +1360,8 @@ export function createAdminRouter(db, options = {}) {
       const { rows } = await db.query(
         `INSERT INTO coupons (
           code, description, discount_type, discount_value,
-          min_order_value, max_discount_value, max_uses, expires_at, active
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+          min_order_value, max_discount_value, max_uses, expires_at, active, tenant_id
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
         RETURNING *`,
         [
           code.trim().toUpperCase(),
@@ -1066,6 +1375,7 @@ export function createAdminRouter(db, options = {}) {
           maxUses !== undefined && maxUses !== null && maxUses !== '' ? Number(maxUses) : null,
           expiresAt || null,
           Boolean(active),
+          req.tenantId,
         ]
       );
 
@@ -1080,8 +1390,12 @@ export function createAdminRouter(db, options = {}) {
 
   router.put('/coupons/:id', async (req, res, next) => {
     try {
+      const tenantId = req.tenantId;
       const id = Number(req.params.id);
-      const { rows: existingRows } = await db.query(`SELECT * FROM coupons WHERE id = $1`, [id]);
+      const { rows: existingRows } = await db.query(
+        `SELECT * FROM coupons WHERE id = $1 AND tenant_id = $2`,
+        [id, tenantId]
+      );
       if (existingRows.length === 0) {
         return res.status(404).json({ error: 'Cupom não encontrado.' });
       }
@@ -1110,7 +1424,7 @@ export function createAdminRouter(db, options = {}) {
              max_uses = $7,
              expires_at = $8,
              active = $9
-         WHERE id = $10
+         WHERE id = $10 AND tenant_id = $11
          RETURNING *`,
         [
           code.trim().toUpperCase(),
@@ -1125,6 +1439,7 @@ export function createAdminRouter(db, options = {}) {
           expiresAt || null,
           Boolean(active),
           id,
+          tenantId,
         ]
       );
       res.json({ coupon: rows[0] });
@@ -1136,7 +1451,10 @@ export function createAdminRouter(db, options = {}) {
   router.delete('/coupons/:id', async (req, res, next) => {
     try {
       const id = Number(req.params.id);
-      const { rows } = await db.query(`DELETE FROM coupons WHERE id = $1 RETURNING id`, [id]);
+      const { rows } = await db.query(
+        `DELETE FROM coupons WHERE id = $1 AND tenant_id = $2 RETURNING id`,
+        [id, req.tenantId]
+      );
       if (rows.length === 0) {
         return res.status(404).json({ error: 'Cupom não encontrado.' });
       }
@@ -1147,9 +1465,9 @@ export function createAdminRouter(db, options = {}) {
   });
 
   // --- PIX / STORE PAYMENT SETTINGS ---
-  router.get('/settings/pix', async (_req, res, next) => {
+  router.get('/settings/pix', async (req, res, next) => {
     try {
-      const settings = await getStorePixSettings(db);
+      const settings = await getStorePixSettings(db, req.tenantId);
       let preview = null;
       if (settings.pix_enabled && settings.pix_key) {
         preview = await generatePixCharge({
@@ -1170,6 +1488,7 @@ export function createAdminRouter(db, options = {}) {
 
   router.put('/settings/pix', async (req, res, next) => {
     try {
+      const tenantId = req.tenantId;
       const {
         storeName,
         pixEnabled = true,
@@ -1187,9 +1506,9 @@ export function createAdminRouter(db, options = {}) {
 
       const { rows } = await db.query(
         `INSERT INTO store_settings (
-          id, store_name, pix_enabled, pix_key_type, pix_key, pix_merchant_name, pix_merchant_city, updated_at
-        ) VALUES (1, COALESCE(NULLIF($1, ''), 'Dociê Confeitaria'), $2, $3, $4, $5, $6, NOW())
-        ON CONFLICT (id) DO UPDATE SET
+          store_name, pix_enabled, pix_key_type, pix_key, pix_merchant_name, pix_merchant_city, tenant_id, updated_at
+        ) VALUES (COALESCE(NULLIF($1, ''), 'Dociê Confeitaria'), $2, $3, $4, $5, $6, $7, NOW())
+        ON CONFLICT (tenant_id) DO UPDATE SET
           store_name = COALESCE(NULLIF($1, ''), store_settings.store_name),
           pix_enabled = EXCLUDED.pix_enabled,
           pix_key_type = EXCLUDED.pix_key_type,
@@ -1205,6 +1524,7 @@ export function createAdminRouter(db, options = {}) {
           String(pixKey).trim(),
           String(pixMerchantName).trim().slice(0, 25) || 'DOCIE CONFEITARIA',
           String(pixMerchantCity).trim().slice(0, 15) || 'SAO PAULO',
+          tenantId,
         ]
       );
 
@@ -1254,9 +1574,9 @@ export function createAdminRouter(db, options = {}) {
   });
 
   // --- STORE PROFILE, BRANDING, LOGO & THEME ---
-  router.get('/settings/profile', async (_req, res, next) => {
+  router.get('/settings/profile', async (req, res, next) => {
     try {
-      const profile = await getPublicStoreProfile(db);
+      const profile = await getPublicStoreProfile(db, req.tenantId);
       res.json({ profile });
     } catch (err) {
       next(err);
@@ -1265,7 +1585,7 @@ export function createAdminRouter(db, options = {}) {
 
   router.put('/settings/profile', async (req, res, next) => {
     try {
-      const profile = await updateStoreProfile(db, req.body || {});
+      const profile = await updateStoreProfile(db, req.body || {}, req.tenantId);
       res.json({ profile });
     } catch (err) {
       next(err);
@@ -1273,9 +1593,9 @@ export function createAdminRouter(db, options = {}) {
   });
 
   // --- MULTICHANNEL INTEGRATIONS (iFood & Quero Delivery) ---
-  router.get('/integrations', async (_req, res, next) => {
+  router.get('/integrations', async (req, res, next) => {
     try {
-      const data = await listIntegrations(db);
+      const data = await listIntegrations(db, req.tenantId);
       res.json(data);
     } catch (err) {
       next(err);
@@ -1284,7 +1604,7 @@ export function createAdminRouter(db, options = {}) {
 
   router.put('/integrations/:provider', async (req, res, next) => {
     try {
-      const integration = await updateIntegration(db, req.params.provider, req.body || {});
+      const integration = await updateIntegration(db, req.params.provider, req.body || {}, req.tenantId);
       res.json({ integration });
     } catch (err) {
       next(err);
@@ -1293,7 +1613,7 @@ export function createAdminRouter(db, options = {}) {
 
   router.post('/integrations/:provider/sync', async (req, res, next) => {
     try {
-      const result = await syncChannelNow(db, req.params.provider, fetcher);
+      const result = await syncChannelNow(db, req.params.provider, fetcher, req.tenantId);
       res.json(result);
     } catch (err) {
       next(err);
@@ -1302,7 +1622,7 @@ export function createAdminRouter(db, options = {}) {
 
   router.post('/integrations/:provider/simulate-order', async (req, res, next) => {
     try {
-      const result = await simulateSandboxOrder(db, req.params.provider, req.body || {});
+      const result = await simulateSandboxOrder(db, req.params.provider, req.body || {}, req.tenantId);
       res.status(201).json(result);
     } catch (err) {
       next(err);

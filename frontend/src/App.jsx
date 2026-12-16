@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { api, getAdminToken, setAdminToken } from './api/client.js';
 import { Header } from './components/Header.jsx';
 import { Toast } from './components/Toast.jsx';
 import { AdminPage } from './pages/AdminPage.jsx';
+import { OperationsPage } from './pages/OperationsPage';
 import { StorefrontPage } from './pages/StorefrontPage.jsx';
 import { TrackOrderPage } from './pages/TrackOrderPage.jsx';
 import { DEFAULT_STORE_PROFILE, applyStoreTheme } from './utils/storeThemes.js';
@@ -10,6 +11,9 @@ import { DEFAULT_STORE_PROFILE, applyStoreTheme } from './utils/storeThemes.js';
 function resolveModeFromLocation() {
   const hash = window.location.hash;
   const path = window.location.pathname;
+  if (hash === '#/operacao' || path === '/operacao' || path.startsWith('/operacao/')) {
+    return 'ops';
+  }
   if (hash === '#/admin' || path === '/admin' || path.startsWith('/admin/')) {
     return 'admin';
   }
@@ -33,6 +37,10 @@ export default function App() {
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [lastOrderCode, setLastOrderCode] = useState('');
   const [adminLoggedIn, setAdminLoggedIn] = useState(() => Boolean(getAdminToken()));
+  const [currentUser, setCurrentUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(() => Boolean(getAdminToken()));
+  const [authError, setAuthError] = useState('');
+  const [authRetryCount, setAuthRetryCount] = useState(0);
   const [toast, setToast] = useState(null);
   const [storeProfile, setStoreProfile] = useState(() => {
     try {
@@ -68,12 +76,70 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('docie_cart', JSON.stringify(cart));
+    let active = true;
+    if (!adminLoggedIn || !getAdminToken()) {
+      setCurrentUser(null);
+      setAuthError('');
+      setAuthChecking(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    if (currentUser) {
+      setAuthError('');
+      setAuthChecking(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setAuthChecking(true);
+    setAuthError('');
+    api
+      .getMe()
+      .then((res) => {
+        if (active && res?.user) {
+          setCurrentUser(res.user);
+          setAuthError('');
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err.status === 401 || err.status === 403) {
+          setAdminToken('');
+          setAdminLoggedIn(false);
+          setCurrentUser(null);
+          setAuthError('');
+        } else {
+          setAuthError(err.message || 'Não foi possível validar sua sessão.');
+        }
+      })
+      .finally(() => {
+        if (active) setAuthChecking(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [adminLoggedIn, currentUser, authRetryCount]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('docie_cart', JSON.stringify(cart));
+    } catch {
+      // Ignore storage quota errors
+    }
   }, [cart]);
 
   useEffect(() => {
     setMobileCartOpen(false);
-    const hashMap = { store: '#/', track: '#/track', admin: '#/admin' };
+    const hashMap = {
+      store: '#/',
+      track: '#/track',
+      ops: '#/operacao',
+      admin: '#/admin',
+    };
     const targetHash = hashMap[mode] || '#/';
     if (window.location.pathname !== '/') {
       window.history.replaceState(null, '', `/${targetHash}`);
@@ -94,20 +160,54 @@ export default function App() {
     };
   }, []);
 
-  function showToast(message, type = 'info') {
+  const showToast = useCallback((message, type = 'info') => {
     setToast({ message, type });
     window.clearTimeout(window.__docieToastTimer);
     window.__docieToastTimer = window.setTimeout(() => setToast(null), 4200);
-  }
+  }, []);
 
-  function handleLogout() {
+  const handleAuthSuccess = useCallback((token, user) => {
+    if (token) setAdminToken(token);
+    setAuthError('');
+    setAuthChecking(false);
+    setAdminLoggedIn(true);
+    setCurrentUser(user || null);
+  }, []);
+
+  const handleSessionExpired = useCallback(() => {
     setAdminToken('');
     setAdminLoggedIn(false);
-    showToast('Sessão administrativa encerrada.', 'info');
+    setCurrentUser(null);
+    setAuthError('');
+    setAuthChecking(false);
+  }, []);
+
+  const handleRetryAuth = useCallback(() => {
+    setAuthRetryCount((c) => c + 1);
+  }, []);
+
+  const handleOpenAdmin = useCallback(() => {
+    setMode('admin');
+  }, []);
+
+  const handleOpenOperations = useCallback(() => {
+    setMode('ops');
+  }, []);
+
+  async function handleLogout() {
+    await api.logout().catch(() => {});
+    setAdminToken('');
+    setAdminLoggedIn(false);
+    setCurrentUser(null);
+    setAuthError('');
+    showToast('Sessão encerrada.', 'info');
   }
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
-  const cartSubtotal = cart.reduce((sum, item) => sum + Number(item.sale_price) * item.quantity, 0);
+  const cartSubtotal = cart.reduce(
+    (sum, item) => sum + Number(item.unit_price_with_options ?? item.sale_price) * item.quantity,
+    0
+  );
 
   return (
     <div>
@@ -120,14 +220,35 @@ export default function App() {
         onSearchChange={setSearch}
         onOpenBag={() => setMobileCartOpen(true)}
         adminLoggedIn={adminLoggedIn}
+        currentUser={currentUser}
         onLogout={handleLogout}
         storeProfile={storeProfile}
       />
 
-      {mode === 'admin' ? (
+      {mode === 'ops' ? (
+        <OperationsPage
+          showToast={showToast}
+          isAuthenticated={adminLoggedIn}
+          currentUser={currentUser}
+          authChecking={authChecking}
+          authError={authError}
+          onRetryAuth={handleRetryAuth}
+          onAuthSuccess={handleAuthSuccess}
+          onSessionExpired={handleSessionExpired}
+          onOpenAdmin={handleOpenAdmin}
+          storeProfile={storeProfile}
+        />
+      ) : mode === 'admin' ? (
         <AdminPage
           showToast={showToast}
-          onAuthChange={setAdminLoggedIn}
+          isAuthenticated={adminLoggedIn}
+          currentUser={currentUser}
+          authChecking={authChecking}
+          authError={authError}
+          onRetryAuth={handleRetryAuth}
+          onAuthSuccess={handleAuthSuccess}
+          onSessionExpired={handleSessionExpired}
+          onOpenOperations={handleOpenOperations}
           storeProfile={storeProfile}
           onStoreProfileChange={setStoreProfile}
         />
@@ -143,6 +264,10 @@ export default function App() {
               setMobileCartOpen={setMobileCartOpen}
               showToast={showToast}
               onOrderCreated={(code) => setLastOrderCode(code)}
+              onOpenTrack={(code) => {
+                if (code) setLastOrderCode(code);
+                setMode('track');
+              }}
               storeProfile={storeProfile}
             />
           )}

@@ -13,10 +13,14 @@ export function Header({
   onSearchChange,
   onOpenBag,
   adminLoggedIn,
+  currentUser,
   onLogout,
   storeProfile = DEFAULT_STORE_PROFILE,
 }) {
-  const isAdminRoute = mode === 'admin';
+  const isInternalRoute = mode === 'admin' || mode === 'ops';
+  const canAccessAdmin =
+    !adminLoggedIn ||
+    Boolean(currentUser && ['OWNER', 'ADMIN', 'MANAGER'].includes(currentUser.role));
   const storeName = storeProfile?.store_name || DEFAULT_STORE_PROFILE.store_name;
   const brandInitial = storeName.trim().charAt(0).toUpperCase() || 'D';
   const typeMeta = STORE_TYPE_META[storeProfile?.store_type] || STORE_TYPE_META.CONFEITARIA;
@@ -39,14 +43,16 @@ export function Header({
           <span style={{ minWidth: 0 }}>
             <span className="brand-wordmark">{storeName}</span>
             <span className="brand-tag">
-              {isAdminRoute
+              {mode === 'ops'
+                ? 'Operação da cozinha'
+                : mode === 'admin'
                 ? 'Gestão da loja'
                 : storeProfile?.store_subtitle || typeMeta.subtitle}
             </span>
           </span>
         </button>
 
-        {!isAdminRoute && mode === 'store' && (
+        {!isInternalRoute && mode === 'store' && (
           <div className="topbar-search">
             <span className="topbar-search-icon">
               <SearchIcon size={16} />
@@ -68,10 +74,10 @@ export function Header({
             className={`nav-pill ${mode === 'store' ? 'active' : ''}`}
             onClick={() => onChangeMode('store')}
           >
-            {isAdminRoute ? 'Ver loja' : 'Cardápio'}
+            {isInternalRoute ? 'Ver loja' : 'Cardápio'}
           </button>
 
-          {!isAdminRoute && (
+          {!isInternalRoute && (
             <button
               type="button"
               className={`nav-pill ${mode === 'track' ? 'active' : ''}`}
@@ -82,7 +88,17 @@ export function Header({
             </button>
           )}
 
-          {!isAdminRoute && (
+          {!isInternalRoute && adminLoggedIn && (
+            <button
+              type="button"
+              className="nav-pill"
+              onClick={() => onChangeMode('ops')}
+            >
+              Operação
+            </button>
+          )}
+
+          {!isInternalRoute && (
             <button
               type="button"
               aria-label={cartCount > 0 ? `Abrir sacola com ${cartCount} item(ns)` : 'Abrir sacola'}
@@ -102,7 +118,27 @@ export function Header({
             </button>
           )}
 
-          {isAdminRoute && adminLoggedIn && (
+          {isInternalRoute && (
+            <button
+              type="button"
+              className={`nav-pill ${mode === 'ops' ? 'active' : ''}`}
+              onClick={() => onChangeMode('ops')}
+            >
+              Operação
+            </button>
+          )}
+
+          {isInternalRoute && canAccessAdmin && (
+            <button
+              type="button"
+              className={`nav-pill ${mode === 'admin' ? 'active' : ''}`}
+              onClick={() => onChangeMode('admin')}
+            >
+              Gestão
+            </button>
+          )}
+
+          {isInternalRoute && adminLoggedIn && (
             <button type="button" className="btn btn-secondary btn-sm" onClick={onLogout}>
               Sair
             </button>

@@ -1,0 +1,327 @@
+/* ============================================================================
+ * Dociê Design System — Layouts das 3 Áreas (Pública, Operacional, Admin)
+ * Abordagem Mobile-First
+ * ============================================================================ */
+
+/* ---- Área Operacional (#/operacao) ---- */
+.ops-shell {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-4) calc(var(--space-12) + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.ops-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ops-toolbar-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ops-title {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  line-height: var(--leading-tight);
+}
+
+.ops-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ops-actions-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ops-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.ops-stat-pill {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ops-stat-label {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.ops-stat-value {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.ops-filters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ops-chips-scroll {
+  display: flex;
+  gap: var(--space-2);
+  overflow-x: auto;
+  padding-bottom: 4px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+
+.ops-chips-scroll .chip {
+  flex-shrink: 0;
+  min-height: 40px;
+}
+
+.ops-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-4);
+}
+
+.ops-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 5px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  box-shadow: var(--shadow-sm);
+}
+
+.ops-card.status-PENDENTE { border-left-color: var(--gold); }
+.ops-card.status-CONFIRMADO { border-left-color: var(--blue); }
+.ops-card.status-EM_PREPARO { border-left-color: var(--purple); }
+.ops-card.status-SAIU_ENTREGA { border-left-color: var(--teal); }
+.ops-card.status-ENTREGUE { border-left-color: var(--green); }
+.ops-card.status-CANCELADO { border-left-color: var(--red); opacity: 0.78; }
+
+.ops-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.ops-code {
+  font-size: 1.0625rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-items-list {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-item-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-item-qty {
+  display: inline-block;
+  min-width: 28px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.ops-primary-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding-top: var(--space-2);
+}
+
+.ops-secondary-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+@media (min-width: 640px) {
+  .ops-shell {
+    padding: var(--space-5) var(--space-5) var(--space-12);
+  }
+
+  .ops-toolbar-head {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .ops-stats-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .ops-secondary-actions {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 768px) {
+  .ops-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1200px) {
+  .ops-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ---- Shell Administrativo Responsivo (Mobile Drawer + Desktop Sidebar) ---- */
+.admin-mobile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: var(--topbar-height);
+  z-index: var(--z-sticky);
+}
+
+.admin-menu-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: #e5b769;
+  color: #1c1513;
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-mobile-current {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.admin-mobile-kicker {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.admin-mobile-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-drawer-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.admin-drawer-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--touch-target);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.admin-drawer-item:hover {
+  background: var(--surface-alt);
+}
+
+.admin-drawer-item.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* Em telas menores que 1024px, escondemos a sidebar horizontal antiga e usamos o Drawer */
+@media (max-width: 1020px) {
+  .admin-sidebar {
+    display: none;
+  }
+
+  .admin-shell {
+    min-height: auto;
+  }
+}
+
+@media (min-width: 1021px) {
+  .admin-mobile-bar {
+    display: none;
+  }
+}
+
+/* ---- Refinos responsivos gerais ---- */
+.track-status-banner {
+  margin-top: var(--space-4);
+}
+
+.toast {
+  z-index: var(--z-toast);
+}
+
+@media (max-width: 640px) {
+  .nav-switch {
+    gap: 4px;
+  }
+
+  .nav-pill {
+    padding: 7px 10px;
+    font-size: 0.8rem;
+  }
+}

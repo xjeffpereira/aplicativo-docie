@@ -2,6 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../../api/client.js';
 import { formatBRL, formatDateTime } from '../../utils/format.js';
 import { ExternalLinkIcon, PlusIcon, SearchIcon } from '../Icons.jsx';
+import { Button, ConfirmDialog, FormField, ResponsiveDataView, StatusBanner } from '../ui';
+
+const STOCK_UNITS = ['un', 'kg', 'g', 'L', 'ml', 'cx', 'pct', 'dz'];
+
+const MOVEMENT_TYPE_META = {
+  IN: { label: 'Entrada', badgeClass: 'badge-green' },
+  OUT: { label: 'Saída', badgeClass: 'badge-amber' },
+  LOSS: { label: 'Perda / Quebra', badgeClass: 'badge-red' },
+  ADJUSTMENT: { label: 'Ajuste inventário', badgeClass: 'badge-blue' },
+  ORDER_DEDUCTION: { label: 'Baixa pedido', badgeClass: 'badge-purple' },
+  ORDER_RETURN: { label: 'Estorno pedido', badgeClass: 'badge-teal' },
+};
 
 const MARKETPLACES = [
   { id: 'mercadolivre', label: 'Mercado Livre', badge: 'ML' },
@@ -24,6 +36,7 @@ const EMPTY_FORM = {
   networkSourceUrl: '',
   networkMarketplaces: [...ALL_MARKETPLACE_IDS],
   autoSearchEnabled: true,
+  allowNegativeStock: false,
 };
 
 function parseItemMarketplaces(raw) {
@@ -43,21 +56,40 @@ export function StockTab({ stockItems, onReload, showToast }) {
   const [checkingAll, setCheckingAll] = useState(false);
   const [quotesModalItem, setQuotesModalItem] = useState(null);
   const [quotesList, setQuotesList] = useState([]);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [movementTarget, setMovementTarget] = useState(null);
+  const [movementType, setMovementType] = useState('IN');
+  const [movementQty, setMovementQty] = useState('1');
+  const [movementReason, setMovementReason] = useState('');
+  const [movementError, setMovementError] = useState('');
+  const [savingMovement, setSavingMovement] = useState(false);
+  const [movementsModalTitle, setMovementsModalTitle] = useState('');
+  const [movementsList, setMovementsList] = useState([]);
+  const [movementsOpen, setMovementsOpen] = useState(false);
+  const [loadingMovements, setLoadingMovements] = useState(false);
+
+  useEffect(() => {
+    if (!quotesModalItem && !movementTarget && !movementsOpen) return undefined;
+    function handleKeyDown(e) {
+      if (e.key !== 'Escape') return;
+      if (movementTarget && !savingMovement) {
+        setMovementTarget(null);
+      } else if (movementsOpen) {
+        setMovementsOpen(false);
+      } else if (quotesModalItem) {
+        setQuotesModalItem(null);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [quotesModalItem, movementTarget, savingMovement, movementsOpen]);
 
   const [radarPrompt, setRadarPrompt] = useState('');
   const [radarMarketplaces, setRadarMarketplaces] = useState([...ALL_MARKETPLACE_IDS]);
   const [radarStockId, setRadarStockId] = useState('');
   const [radarSearching, setRadarSearching] = useState(false);
   const [radarOutcome, setRadarOutcome] = useState(null);
-
-  useEffect(() => {
-    if (!quotesModalItem) return;
-    function handleKeyDown(e) {
-      if (e.key === 'Escape') setQuotesModalItem(null);
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [quotesModalItem]);
 
   function toggleMarketplace(list, setList, id) {
     if (list.includes(id)) {
@@ -84,6 +116,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
       networkSourceUrl: item.network_source_url || '',
       networkMarketplaces: parseItemMarketplaces(item.network_marketplaces),
       autoSearchEnabled: item.auto_search_enabled,
+      allowNegativeStock: Boolean(item.allow_negative_stock),
     });
   }
 
@@ -199,23 +232,60 @@ export function StockTab({ stockItems, onReload, showToast }) {
     }
   }
 
-  async function handleMovement(item, type) {
-    const raw = window.prompt(
-      `Informe a quantidade para ${type === 'IN' ? 'ENTRADA' : 'SAÍDA'} (${item.unit}):`,
-      '1'
-    );
-    if (!raw) return;
-    const qty = Number(raw.replace(',', '.'));
-    if (!Number.isFinite(qty) || qty <= 0) {
-      showToast('Quantidade inválida.', 'error');
+  function handleMovement(item, type = 'IN') {
+    setMovementTarget(item);
+    setMovementType(type);
+    setMovementQty('1');
+    setMovementReason('');
+    setMovementError('');
+  }
+
+  async function submitMovement(e) {
+    e.preventDefault();
+    if (!movementTarget) return;
+    const qty = Number(String(movementQty).replace(',', '.'));
+    if (!Number.isFinite(qty) || qty === 0) {
+      setMovementError('Informe uma quantidade válida diferente de zero.');
+      return;
+    }
+    if ((movementType === 'LOSS' || movementType === 'ADJUSTMENT') && movementReason.trim().length < 3) {
+      setMovementError('Informe o motivo (mínimo 3 caracteres) para perdas ou ajustes.');
       return;
     }
     try {
-      await api.addStockMovement(item.id, { movementType: type, quantity: qty });
-      showToast('Movimentação registrada.', 'success');
+      setSavingMovement(true);
+      setMovementError('');
+      await api.addStockMovement(movementTarget.id, {
+        movementType,
+        quantity: qty,
+        reason: movementReason.trim() || undefined,
+      });
+      showToast('Movimentação registrada no histórico.', 'success');
+      setMovementTarget(null);
       await onReload();
     } catch (err) {
+      setMovementError(err.message);
       showToast(err.message, 'error');
+    } finally {
+      setSavingMovement(false);
+    }
+  }
+
+  async function openMovementsHistory(item = null) {
+    try {
+      setMovementsOpen(true);
+      setLoadingMovements(true);
+      setMovementsModalTitle(
+        item ? `Movimentações: ${item.name}` : 'Histórico geral de movimentações'
+      );
+      const res = item
+        ? await api.getStockItemMovements(item.id)
+        : await api.getStockMovements();
+      setMovementsList(res.movements || []);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setLoadingMovements(false);
     }
   }
 
@@ -307,14 +377,18 @@ export function StockTab({ stockItems, onReload, showToast }) {
     }
   }
 
-  async function handleDelete(item) {
-    if (!window.confirm(`Excluir "${item.name}" do estoque?`)) return;
+  async function confirmDelete() {
+    if (!deleteTarget) return;
     try {
-      await api.deleteStockItem(item.id);
+      setDeleting(true);
+      await api.deleteStockItem(deleteTarget.id);
       showToast('Item removido.', 'success');
+      setDeleteTarget(null);
       await onReload();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -520,12 +594,18 @@ export function StockTab({ stockItems, onReload, showToast }) {
               />
             </div>
             <div className="field">
-              <label>Unidade (kg, g, L, un)</label>
-              <input
+              <label>Unidade de controle</label>
+              <select
                 className="input"
                 value={form.unit}
                 onChange={(e) => setForm({ ...form, unit: e.target.value })}
-              />
+              >
+                {STOCK_UNITS.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="field">
               <label>Quantidade atual</label>
@@ -609,14 +689,24 @@ export function StockTab({ stockItems, onReload, showToast }) {
           </div>
 
           <div className="flex-between" style={{ marginTop: 14 }}>
-            <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.88rem' }}>
-              <input
-                type="checkbox"
-                checked={form.autoSearchEnabled}
-                onChange={(e) => setForm({ ...form, autoSearchEnabled: e.target.checked })}
-              />
-              Incluir na busca automática na rede em lote
-            </label>
+            <div className="flex-gap">
+              <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.88rem' }}>
+                <input
+                  type="checkbox"
+                  checked={form.autoSearchEnabled}
+                  onChange={(e) => setForm({ ...form, autoSearchEnabled: e.target.checked })}
+                />
+                Incluir na busca automática na rede em lote
+              </label>
+              <label className="flex-gap" style={{ cursor: 'pointer', fontSize: '0.88rem' }}>
+                <input
+                  type="checkbox"
+                  checked={form.allowNegativeStock}
+                  onChange={(e) => setForm({ ...form, allowNegativeStock: e.target.checked })}
+                />
+                Permitir saldo negativo
+              </label>
+            </div>
             <button type="submit" className="btn btn-primary" disabled={saving}>
               {saving ? 'Salvando...' : editingId ? 'Salvar alterações' : 'Cadastrar no estoque'}
             </button>
@@ -649,6 +739,13 @@ export function StockTab({ stockItems, onReload, showToast }) {
             )}
             <button
               type="button"
+              className="btn btn-secondary"
+              onClick={() => openMovementsHistory(null)}
+            >
+              Histórico geral
+            </button>
+            <button
+              type="button"
               className="btn btn-success"
               disabled={checkingAll}
               onClick={handleCheckAll}
@@ -659,164 +756,215 @@ export function StockTab({ stockItems, onReload, showToast }) {
           </div>
         </div>
 
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Produto e busca</th>
-                <th>Quantidade e mínimo</th>
-                <th>Custo atual</th>
-                <th>Última cotação na rede</th>
-                <th>Ações</th>
-              </tr>
-            </thead>
-            <tbody>
-              {stockItems.map((item) => {
-                const isLow = Number(item.quantity) <= Number(item.min_quantity);
+        {(() => {
+          const lowItems = stockItems.filter(
+            (item) => Number(item.quantity) <= Number(item.min_quantity)
+          );
+          if (lowItems.length === 0) return null;
+          return (
+            <StatusBanner tone="warning" className="track-status-banner">
+              <strong>
+                {lowItems.length} insumo(s) em alerta de estoque baixo ou zerado:
+              </strong>{' '}
+              {lowItems
+                .slice(0, 4)
+                .map((i) => `${i.name} (${i.quantity} ${i.unit})`)
+                .join(', ')}
+              {lowItems.length > 4 ? ` e mais ${lowItems.length - 4}.` : '.'}
+            </StatusBanner>
+          );
+        })()}
+
+        <ResponsiveDataView
+          items={stockItems}
+          keyExtractor={(item) => item.id}
+          emptyTitle="Nenhum insumo cadastrado"
+          emptyDescription="Clique em Novo insumo para controlar quantidades mínimas e buscar preços na rede."
+          columns={[
+            {
+              key: 'name',
+              header: 'Produto e busca',
+              isTitle: true,
+              cell: (item) => {
                 const itemMps = parseItemMarketplaces(item.network_marketplaces);
                 return (
-                  <tr key={item.id}>
-                    <td>
-                      <strong>{item.name}</strong>
-                      <div className="muted">
-                        {item.category}
-                        {item.sku ? ` (${item.sku})` : ''}
-                      </div>
-                      <div className="muted">
-                        Busca: "{item.network_search_query || item.name}"
-                      </div>
-                      <div className="flex-gap" style={{ marginTop: 6 }}>
-                        {itemMps.map((mpId) => {
-                          const meta = MARKETPLACES.find((m) => m.id === mpId);
-                          return (
-                            <span key={mpId} className="badge badge-neutral">
-                              {meta?.badge || mpId}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </td>
-                    <td>
-                      <div>
-                        <strong>
-                          {Number(item.quantity).toFixed(2).replace(/\.00$/, '')} {item.unit}
-                        </strong>
-                      </div>
-                      <div className="muted">
-                        Mínimo: {item.min_quantity} {item.unit}
-                      </div>
-                      {isLow && <span className="badge badge-red">Estoque baixo</span>}
-                      <div className="flex-gap" style={{ marginTop: 8 }}>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => handleMovement(item, 'IN')}
-                        >
-                          + Entrada
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => handleMovement(item, 'OUT')}
-                        >
-                          − Saída
-                        </button>
-                      </div>
-                    </td>
-                    <td>
-                      <strong>{formatBRL(item.unit_cost)}</strong> / {item.unit}
-                      {item.reference_cost && (
-                        <div className="muted">Referência: {formatBRL(item.reference_cost)}</div>
-                      )}
-                    </td>
-                    <td>
-                      {item.last_network_price ? (
-                        <div>
-                          <div className="flex-gap">
-                            <strong>{formatBRL(item.last_network_price)}</strong>
-                            {item.is_promotion_found && (
-                              <span className="badge badge-green">
-                                Promoção{' '}
-                                {item.promotion_discount_pct > 0
-                                  ? `-${item.promotion_discount_pct}%`
-                                  : ''}
-                              </span>
-                            )}
-                          </div>
-                          {item.last_network_original_price && (
-                            <div className="muted" style={{ textDecoration: 'line-through' }}>
-                              De {formatBRL(item.last_network_original_price)}
-                            </div>
-                          )}
-                          <div className="muted">
-                            {item.last_network_source} em {formatDateTime(item.last_checked_at)}
-                          </div>
-                          {item.last_network_link && (
-                            <a
-                              href={item.last_network_link}
-                              target="_blank"
-                              rel="noreferrer"
-                              style={{ fontSize: '0.8rem' }}
-                            >
-                              Ver oferta na rede
-                            </a>
-                          )}
-                          {Number(item.last_network_price) !== Number(item.unit_cost) && (
-                            <div style={{ marginTop: 6 }}>
-                              <button
-                                type="button"
-                                className="btn btn-success btn-sm"
-                                onClick={() => handleApplyNetworkPrice(item)}
-                              >
-                                Aplicar ao custo e sugerir
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="muted">Ainda não consultado</span>
-                      )}
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          disabled={checkingId === item.id}
-                          onClick={() => handleCheckNetwork(item)}
-                        >
-                          <SearchIcon size={13} />
-                          {checkingId === item.id ? 'Buscando...' : 'Buscar na rede'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => openQuotesHistory(item)}
-                        >
-                          Histórico
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => startEdit(item)}
-                        >
-                          Editar
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => handleDelete(item)}
-                        >
-                          Excluir
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
+                  <div>
+                    <strong>{item.name}</strong>
+                    <div className="muted">
+                      {item.category}
+                      {item.sku ? ` (${item.sku})` : ''}
+                    </div>
+                    <div className="muted">
+                      Busca: "{item.network_search_query || item.name}"
+                    </div>
+                    <div className="flex-gap" style={{ marginTop: 6 }}>
+                      {itemMps.map((mpId) => {
+                        const meta = MARKETPLACES.find((m) => m.id === mpId);
+                        return (
+                          <span key={mpId} className="badge badge-neutral">
+                            {meta?.badge || mpId}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
                 );
-              })}
-            </tbody>
-          </table>
-        </div>
+              },
+            },
+            {
+              key: 'quantity',
+              header: 'Quantidade e mínimo',
+              cell: (item) => {
+                const isLow = Number(item.quantity) <= Number(item.min_quantity);
+                return (
+                  <div>
+                    <div>
+                      <strong className="tabular">
+                        {Number(item.quantity).toFixed(2).replace(/\.00$/, '')} {item.unit}
+                      </strong>
+                    </div>
+                    <div className="muted">
+                      Mínimo: {item.min_quantity} {item.unit}
+                    </div>
+                    {isLow && <span className="badge badge-red">Estoque baixo</span>}
+                    <div className="flex-gap" style={{ marginTop: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleMovement(item, 'IN')}
+                      >
+                        + Entrada
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleMovement(item, 'OUT')}
+                      >
+                        − Saída
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleMovement(item, 'LOSS')}
+                      >
+                        Perda / Ajuste
+                      </button>
+                    </div>
+                  </div>
+                );
+              },
+            },
+            {
+              key: 'cost',
+              header: 'Custo atual',
+              cell: (item) => (
+                <div>
+                  <strong className="tabular">{formatBRL(item.unit_cost)}</strong> / {item.unit}
+                  {item.reference_cost && (
+                    <div className="muted">Referência: {formatBRL(item.reference_cost)}</div>
+                  )}
+                </div>
+              ),
+            },
+            {
+              key: 'network',
+              header: 'Última cotação na rede',
+              cell: (item) =>
+                item.last_network_price ? (
+                  <div>
+                    <div className="flex-gap">
+                      <strong className="tabular">{formatBRL(item.last_network_price)}</strong>
+                      {item.is_promotion_found && (
+                        <span className="badge badge-green">
+                          Promoção{' '}
+                          {item.promotion_discount_pct > 0
+                            ? `-${item.promotion_discount_pct}%`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+                    {item.last_network_original_price && (
+                      <div className="muted" style={{ textDecoration: 'line-through' }}>
+                        De {formatBRL(item.last_network_original_price)}
+                      </div>
+                    )}
+                    <div className="muted">
+                      {item.last_network_source} em {formatDateTime(item.last_checked_at)}
+                    </div>
+                    {item.last_network_link && (
+                      <a
+                        href={item.last_network_link}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ fontSize: '0.8rem' }}
+                      >
+                        Ver oferta na rede
+                      </a>
+                    )}
+                    {Number(item.last_network_price) !== Number(item.unit_cost) && (
+                      <div style={{ marginTop: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-success btn-sm"
+                          onClick={() => handleApplyNetworkPrice(item)}
+                        >
+                          Aplicar ao custo e sugerir
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <span className="muted">Ainda não consultado</span>
+                ),
+            },
+            {
+              key: 'actions',
+              header: 'Ações',
+              isActions: true,
+              cell: (item) => (
+                <div className="flex-gap">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={checkingId === item.id}
+                    onClick={() => handleCheckNetwork(item)}
+                  >
+                    <SearchIcon size={13} />
+                    {checkingId === item.id ? 'Buscando...' : 'Buscar na rede'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openMovementsHistory(item)}
+                  >
+                    Movimentações
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openQuotesHistory(item)}
+                  >
+                    Cotações
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => startEdit(item)}
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => setDeleteTarget(item)}
+                  >
+                    Excluir
+                  </button>
+                </div>
+              ),
+            },
+          ]}
+        />
       </div>
 
       {quotesModalItem && (
@@ -840,48 +988,270 @@ export function StockTab({ stockItems, onReload, showToast }) {
                 Fechar
               </button>
             </div>
-            {quotesList.length === 0 ? (
-              <p className="muted">Nenhuma cotação registrada ainda.</p>
+            <ResponsiveDataView
+              items={quotesList}
+              keyExtractor={(q) => q.id}
+              emptyTitle="Nenhuma cotação registrada ainda"
+              emptyDescription="Execute uma busca na rede para registrar cotações históricas deste insumo."
+              columns={[
+                {
+                  key: 'checked_at',
+                  header: 'Data',
+                  cell: (q) => formatDateTime(q.checked_at),
+                },
+                {
+                  key: 'provider',
+                  header: 'Fonte e oferta',
+                  isTitle: true,
+                  cell: (q) => (
+                    <div>
+                      <div>{q.provider}</div>
+                      <div className="muted">{q.found_title}</div>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'price',
+                  header: 'Preço',
+                  cell: (q) => (
+                    <div>
+                      <strong className="tabular">{formatBRL(q.found_price)}</strong>
+                      {q.original_price && (
+                        <div className="muted">De {formatBRL(q.original_price)}</div>
+                      )}
+                    </div>
+                  ),
+                },
+                {
+                  key: 'status',
+                  header: 'Status',
+                  cell: (q) => (
+                    <div className="flex-gap">
+                      {q.is_promotion && (
+                        <span className="badge badge-green">Promo -{q.discount_pct}%</span>
+                      )}
+                      {q.applied_to_cost && (
+                        <span className="badge badge-blue">Aplicado</span>
+                      )}
+                      {!q.is_promotion && !q.applied_to_cost && (
+                        <span className="muted">—</span>
+                      )}
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`Excluir "${deleteTarget?.name || ''}" do estoque?`}
+        description="A remoção pode afetar fichas técnicas vinculadas a este insumo."
+        confirmLabel="Excluir insumo"
+        cancelLabel="Cancelar"
+        tone="danger"
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />
+
+      {movementTarget && (
+        <div
+          className="ui-dialog-backdrop"
+          role="presentation"
+          onClick={() => {
+            if (!savingMovement) setMovementTarget(null);
+          }}
+        >
+          <form
+            className="ui-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="stock-movement-title"
+            onSubmit={submitMovement}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="stock-movement-title" className="ui-dialog-title">
+              Movimentar estoque
+            </h2>
+            <p className="ui-dialog-desc">
+              Insumo: <strong>{movementTarget.name}</strong> · Saldo atual:{' '}
+              <strong className="tabular">
+                {movementTarget.quantity} {movementTarget.unit}
+              </strong>
+            </p>
+            <FormField label="Tipo de movimentação" required>
+              <select
+                className="input"
+                value={movementType}
+                onChange={(e) => {
+                  setMovementType(e.target.value);
+                  if (movementError) setMovementError('');
+                }}
+              >
+                <option value="IN">Entrada (+)</option>
+                <option value="OUT">Saída (−)</option>
+                <option value="LOSS">Perda / Quebra (−)</option>
+                <option value="ADJUSTMENT">Ajuste de inventário (±)</option>
+              </select>
+            </FormField>
+            <FormField
+              label={`Quantidade (${movementTarget.unit})`}
+              hint={
+                movementType === 'ADJUSTMENT'
+                  ? 'Use valor positivo para somar ou negativo para subtrair.'
+                  : undefined
+              }
+              required
+              error={movementError}
+            >
+              <input
+                type="number"
+                step="0.001"
+                required
+                autoFocus
+                className="input"
+                value={movementQty}
+                onChange={(e) => {
+                  setMovementQty(e.target.value);
+                  if (movementError) setMovementError('');
+                }}
+              />
+            </FormField>
+            <FormField
+              label="Motivo / observação"
+              required={movementType === 'LOSS' || movementType === 'ADJUSTMENT'}
+              hint={
+                movementType === 'LOSS' || movementType === 'ADJUSTMENT'
+                  ? 'Obrigatório para rastreabilidade de perdas e ajustes.'
+                  : 'Opcional (ex.: Compra fornecedor X).'
+              }
+            >
+              <input
+                className="input"
+                value={movementReason}
+                placeholder={
+                  movementType === 'LOSS'
+                    ? 'Ex: Validade vencida / quebra na produção'
+                    : 'Ex: Nota fiscal ou conferência de prateleira'
+                }
+                onChange={(e) => {
+                  setMovementReason(e.target.value);
+                  if (movementError) setMovementError('');
+                }}
+              />
+            </FormField>
+            <div className="ui-dialog-actions">
+              <Button
+                variant="secondary"
+                disabled={savingMovement}
+                onClick={() => setMovementTarget(null)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                type="submit"
+                variant={movementType === 'LOSS' ? 'danger' : 'primary'}
+                loading={savingMovement}
+              >
+                Registrar movimentação
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {movementsOpen && (
+        <div className="modal-backdrop" onClick={() => setMovementsOpen(false)}>
+          <div
+            className="modal-card"
+            style={{ maxWidth: 820 }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="movements-modal-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex-between" style={{ marginBottom: 14 }}>
+              <h3 id="movements-modal-title" style={{ fontSize: '1.4rem' }}>
+                {movementsModalTitle}
+              </h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setMovementsOpen(false)}
+              >
+                Fechar
+              </button>
+            </div>
+            {loadingMovements ? (
+              <p className="muted">Carregando histórico auditado...</p>
             ) : (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Data</th>
-                      <th>Fonte e oferta</th>
-                      <th>Preço</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {quotesList.map((q) => (
-                      <tr key={q.id}>
-                        <td>{formatDateTime(q.checked_at)}</td>
-                        <td>
-                          <div>{q.provider}</div>
-                          <div className="muted">{q.found_title}</div>
-                        </td>
-                        <td>
-                          <strong>{formatBRL(q.found_price)}</strong>
-                          {q.original_price && (
-                            <div className="muted">De {formatBRL(q.original_price)}</div>
-                          )}
-                        </td>
-                        <td>
-                          {q.is_promotion && (
-                            <span className="badge badge-green">Promo -{q.discount_pct}%</span>
-                          )}
-                          {q.applied_to_cost && (
-                            <span className="badge badge-blue" style={{ marginLeft: 4 }}>
-                              Aplicado
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <ResponsiveDataView
+                items={movementsList}
+                keyExtractor={(m) => m.id}
+                emptyTitle="Nenhuma movimentação registrada"
+                emptyDescription="Todas as entradas, saídas, perdas e ajustes ficam registrados aqui."
+                columns={[
+                  {
+                    key: 'item',
+                    header: 'Insumo e tipo',
+                    isTitle: true,
+                    cell: (m) => {
+                      const meta = MOVEMENT_TYPE_META[m.movement_type] || {
+                        label: m.movement_type,
+                        badgeClass: 'badge-neutral',
+                      };
+                      return (
+                        <div>
+                          <strong>{m.stock_item_name}</strong>
+                          <div className="flex-gap" style={{ marginTop: 4 }}>
+                            <span className={`badge ${meta.badgeClass}`}>{meta.label}</span>
+                            <span className="badge badge-neutral">{m.origin || 'MANUAL'}</span>
+                          </div>
+                        </div>
+                      );
+                    },
+                  },
+                  {
+                    key: 'qty',
+                    header: 'Variação / Saldo',
+                    cell: (m) => (
+                      <div className="tabular">
+                        <strong
+                          style={{
+                            color: Number(m.quantity_delta) >= 0 ? 'var(--green)' : 'var(--red)',
+                          }}
+                        >
+                          {Number(m.quantity_delta) >= 0 ? '+' : ''}
+                          {m.quantity_delta} {m.stock_item_unit}
+                        </strong>
+                        {m.balance_before !== null && m.balance_before !== undefined && (
+                          <div className="muted">
+                            {m.balance_before} → {m.balance_after} {m.stock_item_unit}
+                          </div>
+                        )}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'actor',
+                    header: 'Responsável / Motivo',
+                    cell: (m) => (
+                      <div>
+                        <div>{m.actor_name || 'Sistema'}</div>
+                        <div className="muted">{m.reason || '—'}</div>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'date',
+                    header: 'Data',
+                    cell: (m) => formatDateTime(m.created_at),
+                  },
+                ]}
+              />
             )}
           </div>
         </div>

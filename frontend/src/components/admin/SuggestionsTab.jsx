@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { api } from '../../api/client.js';
 import { formatBRL, formatDateTime, SUGGESTION_TYPE_META } from '../../utils/format.js';
+import { ResponsiveDataView } from '../ui';
 
 export function SuggestionsTab({ suggestions, onReload, showToast }) {
   const [scanning, setScanning] = useState(false);
@@ -58,97 +59,110 @@ export function SuggestionsTab({ suggestions, onReload, showToast }) {
         </button>
       </div>
 
-      {suggestions.length === 0 ? (
-        <p className="muted">
-          Nenhuma sugestão pendente no momento. Todos os preços do cardápio estão alinhados com suas margens alvo.
-        </p>
-      ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Produto do cardápio</th>
-                <th>Tipo e motivo</th>
-                <th>Custo anterior e novo</th>
-                <th>Preço atual e sugerido</th>
-                <th>Ação</th>
-              </tr>
-            </thead>
-            <tbody>
-              {suggestions.map((sug) => {
-                const meta = SUGGESTION_TYPE_META[sug.suggestion_type] || {
-                  label: sug.suggestion_type,
-                  color: 'badge-neutral',
-                };
-                return (
-                  <tr key={sug.id}>
-                    <td>
-                      <strong>{sug.menu_item_name}</strong>
-                      <div className="muted">Margem alvo: {sug.target_margin_pct}%</div>
-                      <div className="muted">{formatDateTime(sug.created_at)}</div>
-                    </td>
-                    <td style={{ maxWidth: 320 }}>
-                      <span className={`badge ${meta.color}`} style={{ marginBottom: 6 }}>
-                        {meta.label}
-                      </span>
-                      <div style={{ fontSize: '0.88rem' }}>{sug.reason}</div>
-                    </td>
-                    <td>
-                      <div>
-                        De {formatBRL(sug.previous_cost)} para{' '}
-                        <strong>{formatBRL(sug.new_cost)}</strong>
-                      </div>
-                    </td>
-                    <td>
-                      <div>
-                        Atual: <strong>{formatBRL(sug.live_sale_price)}</strong>
-                      </div>
-                      <div
-                        style={{
-                          color: Number(sug.price_diff) > 0 ? 'var(--red)' : 'var(--green)',
-                          fontWeight: 600,
-                        }}
-                      >
-                        Sugerido: {formatBRL(sug.suggested_sale_price)} ({Number(sug.price_diff) > 0 ? '+' : ''}
-                        {sug.price_diff_pct}%)
-                      </div>
-                      <input
-                        type="number"
-                        step="0.01"
-                        className="input"
-                        style={{ width: 130, marginTop: 6 }}
-                        placeholder={String(sug.suggested_sale_price)}
-                        value={customPrices[sug.id] ?? ''}
-                        onChange={(e) =>
-                          setCustomPrices({ ...customPrices, [sug.id]: e.target.value })
-                        }
-                      />
-                    </td>
-                    <td>
-                      <div className="flex-gap">
-                        <button
-                          type="button"
-                          className="btn btn-success btn-sm"
-                          onClick={() => handleApply(sug)}
-                        >
-                          Aplicar preço
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => handleDismiss(sug)}
-                        >
-                          Ignorar
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <ResponsiveDataView
+        items={suggestions}
+        keyExtractor={(sug) => sug.id}
+        emptyTitle="Nenhuma sugestão pendente no momento"
+        emptyDescription="Todos os preços do cardápio estão alinhados com suas margens alvo."
+        columns={[
+          {
+            key: 'product',
+            header: 'Produto do cardápio',
+            isTitle: true,
+            cell: (sug) => (
+              <div>
+                <strong>{sug.menu_item_name}</strong>
+                <div className="muted">Margem alvo: {sug.target_margin_pct}%</div>
+                <div className="muted">{formatDateTime(sug.created_at)}</div>
+              </div>
+            ),
+          },
+          {
+            key: 'reason',
+            header: 'Tipo e motivo',
+            cell: (sug) => {
+              const meta = SUGGESTION_TYPE_META[sug.suggestion_type] || {
+                label: sug.suggestion_type,
+                color: 'badge-neutral',
+              };
+              return (
+                <div>
+                  <span className={`badge ${meta.color}`} style={{ marginBottom: 6 }}>
+                    {meta.label}
+                  </span>
+                  <div style={{ fontSize: '0.88rem' }}>{sug.reason}</div>
+                </div>
+              );
+            },
+          },
+          {
+            key: 'cost',
+            header: 'Custo anterior e novo',
+            cell: (sug) => (
+              <div className="tabular">
+                De {formatBRL(sug.previous_cost)} para{' '}
+                <strong>{formatBRL(sug.new_cost)}</strong>
+              </div>
+            ),
+          },
+          {
+            key: 'price',
+            header: 'Preço atual e sugerido',
+            cell: (sug) => (
+              <div>
+                <div>
+                  Atual: <strong className="tabular">{formatBRL(sug.live_sale_price)}</strong>
+                </div>
+                <div
+                  className="tabular"
+                  style={{
+                    color: Number(sug.price_diff) > 0 ? 'var(--red)' : 'var(--green)',
+                    fontWeight: 600,
+                  }}
+                >
+                  Sugerido: {formatBRL(sug.suggested_sale_price)} ({Number(sug.price_diff) > 0 ? '+' : ''}
+                  {sug.price_diff_pct}%)
+                </div>
+                <input
+                  type="number"
+                  step="0.01"
+                  aria-label={`Preço personalizado para ${sug.menu_item_name}`}
+                  className="input"
+                  style={{ width: 130, marginTop: 6 }}
+                  placeholder={String(sug.suggested_sale_price)}
+                  value={customPrices[sug.id] ?? ''}
+                  onChange={(e) =>
+                    setCustomPrices({ ...customPrices, [sug.id]: e.target.value })
+                  }
+                />
+              </div>
+            ),
+          },
+          {
+            key: 'actions',
+            header: 'Ação',
+            isActions: true,
+            cell: (sug) => (
+              <div className="flex-gap">
+                <button
+                  type="button"
+                  className="btn btn-success btn-sm"
+                  onClick={() => handleApply(sug)}
+                >
+                  Aplicar preço
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => handleDismiss(sug)}
+                >
+                  Ignorar
+                </button>
+              </div>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }

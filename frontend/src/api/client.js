@@ -71,6 +71,8 @@ export const api = {
   // Public
   getPublicStoreProfile: () => request('/store-profile'),
   login: (email, password) => request('/auth/login', { method: 'POST', body: { email, password } }),
+  logout: () => request('/auth/logout', { method: 'POST', auth: true }),
+  getMe: () => request('/auth/me', { auth: true }),
   getPublicMenu: (params = {}) => {
     const qs = new URLSearchParams();
     if (params.category) qs.set('category', params.category);
@@ -78,21 +80,57 @@ export const api = {
     const query = qs.toString();
     return request(`/menu${query ? `?${query}` : ''}`);
   },
+  getPublicCategories: () => request('/categories'),
   getPublicServiceAreas: () => request('/service-areas'),
   validateCoupon: (code, subtotal) =>
     request('/coupons/validate', { method: 'POST', body: { code, subtotal } }),
   quoteOrder: (payload) => request('/orders/quote', { method: 'POST', body: payload }),
-  createOrder: (payload) => request('/orders', { method: 'POST', body: payload }),
+  createOrder: (payload, options = {}) =>
+    request('/orders', {
+      method: 'POST',
+      body: payload,
+      headers: options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+    }),
   trackOrder: (orderCode) => request(`/orders/track/${encodeURIComponent(orderCode)}`),
 
   // Admin
   getDashboard: () => request('/admin/dashboard', { auth: true }),
-  getOrders: (status) =>
-    request(`/admin/orders${status ? `?status=${encodeURIComponent(status)}` : ''}`, { auth: true }),
-  updateOrderStatus: (id, status) =>
-    request(`/admin/orders/${id}/status`, { method: 'PATCH', auth: true, body: { status } }),
+  getOrders: (params) => {
+    if (typeof params === 'string') {
+      return request(`/admin/orders${params ? `?status=${encodeURIComponent(params)}` : ''}`, { auth: true });
+    }
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.fulfillmentType) qs.set('fulfillmentType', params.fulfillmentType);
+    if (params?.search) qs.set('search', params.search);
+    const query = qs.toString();
+    return request(`/admin/orders${query ? `?${query}` : ''}`, { auth: true });
+  },
+  getOrderDetail: (id) => request(`/admin/orders/${id}`, { auth: true }),
+  getOrderHistory: (id) => request(`/admin/orders/${id}/history`, { auth: true }),
+  updateOrderStatus: (id, status, reason) =>
+    request(`/admin/orders/${id}/status`, {
+      method: 'PATCH',
+      auth: true,
+      body: { status, ...(reason ? { reason } : {}) },
+    }),
+  cancelOrder: (id, reason) =>
+    request(`/admin/orders/${id}/cancel`, {
+      method: 'POST',
+      auth: true,
+      body: reason ? { reason } : {},
+    }),
 
   getStock: () => request('/admin/stock', { auth: true }),
+  getStockAlerts: () => request('/admin/stock/alerts', { auth: true }),
+  getStockMovements: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.stockItemId) qs.set('stockItemId', String(params.stockItemId));
+    if (params.movementType) qs.set('movementType', params.movementType);
+    const query = qs.toString();
+    return request(`/admin/stock/movements${query ? `?${query}` : ''}`, { auth: true });
+  },
+  getStockItemMovements: (id) => request(`/admin/stock/${id}/movements`, { auth: true }),
   createStockItem: (payload) => request('/admin/stock', { method: 'POST', auth: true, body: payload }),
   updateStockItem: (id, payload) =>
     request(`/admin/stock/${id}`, { method: 'PUT', auth: true, body: payload }),
@@ -113,12 +151,28 @@ export const api = {
   applyNetworkPriceToStock: (id) =>
     request(`/admin/stock/${id}/apply-network-price`, { method: 'POST', auth: true }),
 
+  getCategories: () => request('/admin/categories', { auth: true }),
+  createCategory: (payload) =>
+    request('/admin/categories', { method: 'POST', auth: true, body: payload }),
+  updateCategory: (id, payload) =>
+    request(`/admin/categories/${id}`, { method: 'PUT', auth: true, body: payload }),
+  deleteCategory: (id) =>
+    request(`/admin/categories/${id}`, { method: 'DELETE', auth: true }),
+
   getAdminMenu: () => request('/admin/menu', { auth: true }),
   uploadMenuImage: (dataUrl) =>
     request('/admin/uploads/image', { method: 'POST', auth: true, body: { dataUrl } }),
   createMenuItem: (payload) => request('/admin/menu', { method: 'POST', auth: true, body: payload }),
   updateMenuItem: (id, payload) =>
     request(`/admin/menu/${id}`, { method: 'PUT', auth: true, body: payload }),
+  updateMenuAvailability: (id, available) =>
+    request(`/admin/menu/${id}/availability`, { method: 'PATCH', auth: true, body: { available } }),
+  saveMenuOptionGroups: (id, optionGroups) =>
+    request(`/admin/menu/${id}/option-groups`, {
+      method: 'PUT',
+      auth: true,
+      body: { optionGroups },
+    }),
   updateMenuPreparedQuantity: (id, payload) =>
     request(`/admin/menu/${id}/prepared-quantity`, { method: 'PATCH', auth: true, body: payload }),
   deleteMenuItem: (id) => request(`/admin/menu/${id}`, { method: 'DELETE', auth: true }),

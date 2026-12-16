@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { api } from '../../api/client.js';
 import { formatBRL, formatDateTime } from '../../utils/format.js';
+import { ConfirmDialog, ResponsiveDataView } from '../ui';
 
 const EMPTY_COUPON = {
   code: '',
@@ -18,6 +19,8 @@ export function CouponsTab({ coupons, onReload, showToast }) {
   const [form, setForm] = useState(EMPTY_COUPON);
   const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   function startEdit(c) {
     setEditingId(c.id);
@@ -79,14 +82,18 @@ export function CouponsTab({ coupons, onReload, showToast }) {
     }
   }
 
-  async function handleDelete(c) {
-    if (!window.confirm(`Excluir o cupom "${c.code}"?`)) return;
+  async function confirmDelete() {
+    if (!deleteTarget) return;
     try {
-      await api.deleteCoupon(c.id);
+      setDeleting(true);
+      await api.deleteCoupon(deleteTarget.id);
       showToast('Cupom excluído.', 'success');
+      setDeleteTarget(null);
       await onReload();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -215,80 +222,114 @@ export function CouponsTab({ coupons, onReload, showToast }) {
 
       <div className="card">
         <h2 style={{ marginBottom: 14, fontSize: '1.55rem' }}>Cupons cadastrados</h2>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Código</th>
-                <th>Desconto</th>
-                <th>Regras</th>
-                <th>Usos</th>
-                <th>Status</th>
-                <th>Ações</th>
-              </tr>
-            </thead>
-            <tbody>
-              {coupons.map((c) => (
-                <tr key={c.id}>
-                  <td>
-                    <strong>{c.code}</strong>
-                    <div className="muted">{c.description || '—'}</div>
-                  </td>
-                  <td>
-                    <strong>
-                      {c.discount_type === 'PERCENT'
-                        ? `${c.discount_value}%`
-                        : formatBRL(c.discount_value)}
-                    </strong>
-                    {c.max_discount_value && (
-                      <div className="muted">Teto: {formatBRL(c.max_discount_value)}</div>
-                    )}
-                  </td>
-                  <td>
-                    <div>Mínimo: {formatBRL(c.min_order_value)}</div>
-                    <div className="muted">
-                      Expira: {c.expires_at ? formatDateTime(c.expires_at) : 'Sem validade'}
-                    </div>
-                  </td>
-                  <td>
-                    {c.used_count} {c.max_uses ? `/ ${c.max_uses}` : '(ilimitado)'}
-                  </td>
-                  <td>
-                    <span className={`badge ${c.active ? 'badge-green' : 'badge-red'}`}>
-                      {c.active ? 'Ativo' : 'Inativo'}
-                    </span>
-                  </td>
-                  <td>
-                    <div className="flex-gap">
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => toggleActive(c)}
-                      >
-                        {c.active ? 'Desativar' : 'Ativar'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => startEdit(c)}
-                      >
-                        Editar
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => handleDelete(c)}
-                      >
-                        Excluir
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ResponsiveDataView
+          items={coupons}
+          keyExtractor={(c) => c.id}
+          emptyTitle="Nenhum cupom cadastrado"
+          emptyDescription="Crie um cupom acima para oferecer descontos promocionais no carrinho."
+          columns={[
+            {
+              key: 'code',
+              header: 'Código',
+              isTitle: true,
+              cell: (c) => (
+                <div>
+                  <strong>{c.code}</strong>
+                  <div className="muted">{c.description || '—'}</div>
+                </div>
+              ),
+            },
+            {
+              key: 'discount',
+              header: 'Desconto',
+              cell: (c) => (
+                <div>
+                  <strong className="tabular">
+                    {c.discount_type === 'PERCENT'
+                      ? `${c.discount_value}%`
+                      : formatBRL(c.discount_value)}
+                  </strong>
+                  {c.max_discount_value && (
+                    <div className="muted">Teto: {formatBRL(c.max_discount_value)}</div>
+                  )}
+                </div>
+              ),
+            },
+            {
+              key: 'rules',
+              header: 'Regras',
+              cell: (c) => (
+                <div>
+                  <div>Mínimo: {formatBRL(c.min_order_value)}</div>
+                  <div className="muted">
+                    Expira: {c.expires_at ? formatDateTime(c.expires_at) : 'Sem validade'}
+                  </div>
+                </div>
+              ),
+            },
+            {
+              key: 'uses',
+              header: 'Usos',
+              cell: (c) => (
+                <span className="tabular">
+                  {c.used_count} {c.max_uses ? `/ ${c.max_uses}` : '(ilimitado)'}
+                </span>
+              ),
+            },
+            {
+              key: 'status',
+              header: 'Status',
+              cell: (c) => (
+                <span className={`badge ${c.active ? 'badge-green' : 'badge-red'}`}>
+                  {c.active ? 'Ativo' : 'Inativo'}
+                </span>
+              ),
+            },
+            {
+              key: 'actions',
+              header: 'Ações',
+              isActions: true,
+              cell: (c) => (
+                <div className="flex-gap">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => toggleActive(c)}
+                  >
+                    {c.active ? 'Desativar' : 'Ativar'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => startEdit(c)}
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => setDeleteTarget(c)}
+                  >
+                    Excluir
+                  </button>
+                </div>
+              ),
+            },
+          ]}
+        />
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`Excluir o cupom "${deleteTarget?.code || ''}"?`}
+        description="Clientes não poderão mais aplicar este código no checkout."
+        confirmLabel="Excluir cupom"
+        cancelLabel="Cancelar"
+        tone="danger"
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />
     </div>
   );
 }

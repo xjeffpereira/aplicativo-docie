@@ -7,8 +7,16 @@ import { defaultPool } from './pool.js';
 
 export async function runSeed(db = defaultPool) {
   await runMigrations(db);
+  const tenantId = env.defaultTenantId || 1;
 
-  // 1. Admin User
+  await db.query(
+    `INSERT INTO tenants (id, slug, name, active)
+     VALUES ($1, $2, 'Dociê Confeitaria', TRUE)
+     ON CONFLICT (id) DO NOTHING`,
+    [tenantId, env.defaultTenantSlug || 'docie-principal']
+  );
+
+  // 1. Admin User & Tenant Membership
   const adminPasswordHash = hashPassword(env.adminPassword);
   await db.query(
     `INSERT INTO users (name, email, password_hash, role)
@@ -17,8 +25,24 @@ export async function runSeed(db = defaultPool) {
     ['Administrador Dociê', env.adminEmail, adminPasswordHash]
   );
 
-  // 2. Stock items (only seed if empty)
-  const { rows: existingStock } = await db.query(`SELECT COUNT(*)::int AS total FROM stock_items`);
+  const { rows: adminRows } = await db.query(
+    `SELECT id, role FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+    [env.adminEmail]
+  );
+  if (adminRows[0]) {
+    await db.query(
+      `INSERT INTO user_tenants (user_id, tenant_id, role, is_default, active)
+       VALUES ($1, $2, $3, TRUE, TRUE)
+       ON CONFLICT (user_id, tenant_id) DO NOTHING`,
+      [adminRows[0].id, tenantId, adminRows[0].role]
+    );
+  }
+
+  // 2. Stock items (only seed if empty for initial tenant)
+  const { rows: existingStock } = await db.query(
+    `SELECT COUNT(*)::int AS total FROM stock_items WHERE tenant_id = $1`,
+    [tenantId]
+  );
   if (existingStock[0].total === 0) {
     const stockData = [
       {
@@ -104,8 +128,8 @@ export async function runSeed(db = defaultPool) {
     for (const s of stockData) {
       const { rows } = await db.query(
         `INSERT INTO stock_items (
-          name, sku, category, unit, quantity, min_quantity, unit_cost, reference_cost, network_search_query
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+          name, sku, category, unit, quantity, min_quantity, unit_cost, reference_cost, network_search_query, tenant_id
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
         RETURNING id`,
         [
           s.name,
@@ -117,6 +141,7 @@ export async function runSeed(db = defaultPool) {
           s.unit_cost,
           s.reference_cost,
           s.network_search_query,
+          tenantId,
         ]
       );
       stockIds[s.sku] = rows[0].id;
@@ -194,10 +219,10 @@ export async function runSeed(db = defaultPool) {
 
     for (const m of menuSeed) {
       const { rows } = await db.query(
-        `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, prepared_quantity, available, featured)
-         VALUES ($1,$2,$3,$4,$5,$6,TRUE,$7)
+        `INSERT INTO menu_items (name, category, description, sale_price, target_margin_pct, prepared_quantity, available, featured, tenant_id)
+         VALUES ($1,$2,$3,$4,$5,$6,TRUE,$7,$8)
          RETURNING id`,
-        [m.name, m.category, m.description, m.sale_price, m.target_margin_pct, m.prepared_quantity ?? 10, m.featured]
+        [m.name, m.category, m.description, m.sale_price, m.target_margin_pct, m.prepared_quantity ?? 10, m.featured, tenantId]
       );
       const menuId = rows[0].id;
       for (const ing of m.ingredients) {
@@ -209,7 +234,7 @@ export async function runSeed(db = defaultPool) {
       }
     }
 
-    await generateAllMarginSuggestions(db, 3);
+    await generateAllMarginSuggestions(db, 3, tenantId);
   }
 
   // 4. Service Areas
@@ -223,10 +248,10 @@ export async function runSeed(db = defaultPool) {
 
   for (const area of areas) {
     await db.query(
-      `INSERT INTO service_areas (neighborhood, city, delivery_fee, free_shipping_min_order, estimated_minutes, active)
-       VALUES ($1,$2,$3,$4,$5,TRUE)
-       ON CONFLICT (neighborhood) DO NOTHING`,
-      [area.neighborhood, area.city, area.delivery_fee, area.free_shipping_min_order, area.estimated_minutes]
+      `INSERT INTO service_areas (tenant_id, neighborhood, city, delivery_fee, free_shipping_min_order, estimated_minutes, active)
+       VALUES ($1,$2,$3,$4,$5,$6,TRUE)
+       ON CONFLICT (tenant_id, neighborhood) DO NOTHING`,
+      [tenantId, area.neighborhood, area.city, area.delivery_fee, area.free_shipping_min_order, area.estimated_minutes]
     );
   }
 
@@ -252,10 +277,10 @@ export async function runSeed(db = defaultPool) {
 
   for (const c of coupons) {
     await db.query(
-      `INSERT INTO coupons (code, description, discount_type, discount_value, min_order_value, max_discount_value, active)
-       VALUES ($1,$2,$3,$4,$5,$6,TRUE)
-       ON CONFLICT (code) DO NOTHING`,
-      [c.code, c.description, c.discount_type, c.discount_value, c.min_order_value, c.max_discount_value]
+      `INSERT INTO coupons (tenant_id, code, description, discount_type, discount_value, min_order_value, max_discount_value, active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE)
+       ON CONFLICT (tenant_id, code) DO NOTHING`,
+      [tenantId, c.code, c.description, c.discount_type, c.discount_value, c.min_order_value, c.max_discount_value]
     );
   }
 }

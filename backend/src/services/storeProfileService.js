@@ -61,14 +61,15 @@ function sanitizeProfileRow(row) {
 /**
  * Fetch public branding and theme configuration (never exposes PIX keys or admin secrets).
  */
-export async function getPublicStoreProfile(db) {
+export async function getPublicStoreProfile(db, tenantId = 1) {
   try {
     const { rows } = await db.query(
       `SELECT store_name, store_type, store_subtitle, store_description,
               logo_url, theme_preset, theme_accent, theme_radius, theme_font_style
        FROM store_settings
-       WHERE id = 1
-       LIMIT 1`
+       WHERE tenant_id = $1
+       LIMIT 1`,
+      [tenantId]
     );
     return sanitizeProfileRow(rows[0]);
   } catch (err) {
@@ -82,7 +83,7 @@ export async function getPublicStoreProfile(db) {
 /**
  * Validate and persist store branding, store type, logo, and theme settings.
  */
-export async function updateStoreProfile(db, payload = {}) {
+export async function updateStoreProfile(db, payload = {}, tenantId = 1) {
   const storeName = String(payload.storeName ?? payload.store_name ?? '').trim();
   if (!storeName) {
     const err = new Error('O nome da loja é obrigatório.');
@@ -171,10 +172,10 @@ export async function updateStoreProfile(db, payload = {}) {
 
   const { rows } = await db.query(
     `INSERT INTO store_settings (
-      id, store_name, store_type, store_subtitle, store_description,
-      logo_url, theme_preset, theme_accent, theme_radius, theme_font_style, updated_at
-    ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
-    ON CONFLICT (id) DO UPDATE SET
+      store_name, store_type, store_subtitle, store_description,
+      logo_url, theme_preset, theme_accent, theme_radius, theme_font_style, tenant_id, updated_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+    ON CONFLICT (tenant_id) DO UPDATE SET
       store_name = EXCLUDED.store_name,
       store_type = EXCLUDED.store_type,
       store_subtitle = EXCLUDED.store_subtitle,
@@ -197,6 +198,7 @@ export async function updateStoreProfile(db, payload = {}) {
       themeAccent,
       themeRadius,
       themeFontStyle,
+      tenantId,
     ]
   );
 

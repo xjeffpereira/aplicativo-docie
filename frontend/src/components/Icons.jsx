@@ -268,6 +268,16 @@ export function PaletteIcon(props) {
   );
 }
 
+export function MenuIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="M4 7h16" />
+      <path d="M4 12h16" />
+      <path d="M4 17h16" />
+    </Svg>
+  );
+}
+
 export function PatisserieMark({ size = 28, className = '' }) {
   return (
     <svg

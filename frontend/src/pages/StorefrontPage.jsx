@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, resolveAssetUrl } from '../api/client.js';
 import {
   BagIcon,
@@ -13,10 +13,12 @@ import {
   PatisserieMark,
   PlusIcon,
   QrCodeIcon,
+  SearchIcon,
   TicketIcon,
   TrashIcon,
 } from '../components/Icons.jsx';
 import { PixPaymentCard } from '../components/PixPaymentCard.jsx';
+import { Button, EmptyState, ErrorState, LoadingState } from '../components/ui';
 import { formatBRL } from '../utils/format.js';
 import { DEFAULT_STORE_PROFILE, STORE_TYPE_META } from '../utils/storeThemes.js';
 
@@ -40,6 +42,18 @@ function getCategoryVisual(category = '') {
   return { bg: '#F3F1EF', label: category || 'Confeitaria' };
 }
 
+function generateClientIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `docie-${crypto.randomUUID()}`;
+  }
+  return `docie-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function buildCartItemKey(menuItemId, optionIds = [], itemNotes = '') {
+  const sorted = [...optionIds].map(Number).filter((n) => n > 0).sort((a, b) => a - b);
+  return `${menuItemId}::${sorted.join(',')}::${String(itemNotes || '').trim()}`;
+}
+
 export function StorefrontPage({
   cart,
   setCart,
@@ -48,6 +62,7 @@ export function StorefrontPage({
   mobileCartOpen,
   setMobileCartOpen,
   onOrderCreated,
+  onOpenTrack,
   showToast,
   storeProfile = DEFAULT_STORE_PROFILE,
 }) {
@@ -55,11 +70,16 @@ export function StorefrontPage({
   const [menuItems, setMenuItems] = useState([]);
   const [areas, setAreas] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   const [category, setCategory] = useState('Todos');
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [modalQty, setModalQty] = useState(1);
+  const [modalOptionIds, setModalOptionIds] = useState([]);
+  const [modalItemNotes, setModalItemNotes] = useState('');
+  const [modalOptionError, setModalOptionError] = useState('');
 
+  const [fulfillmentType, setFulfillmentType] = useState('DELIVERY');
   const [selectedAreaId, setSelectedAreaId] = useState('');
   const [couponInput, setCouponInput] = useState('');
   const [appliedCouponCode, setAppliedCouponCode] = useState('');
@@ -76,6 +96,7 @@ export function StorefrontPage({
   const [submitting, setSubmitting] = useState(false);
   const [createdOrder, setCreatedOrder] = useState(null);
   const [pixCheckoutModalOrder, setPixCheckoutModalOrder] = useState(null);
+  const idempotencyDraftRef = useRef({ signature: '', key: generateClientIdempotencyKey() });
 
   const chipsRef = useRef(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -122,33 +143,42 @@ export function StorefrontPage({
     };
   }, [mobileCartOpen, selectedProduct, pixCheckoutModalOrder]);
 
+  const mountedRef = useRef(true);
+
   useEffect(() => {
-    let active = true;
-    async function loadInitial() {
-      try {
-        setLoading(true);
-        const [menuRes, areasRes] = await Promise.all([
-          api.getPublicMenu(),
-          api.getPublicServiceAreas(),
-        ]);
-        if (!active) return;
-        setMenuItems(menuRes.items || []);
-        const areaList = areasRes.areas || [];
-        setAreas(areaList);
-        if (areaList.length > 0 && !selectedAreaId) {
-          setSelectedAreaId(String(areaList[0].id));
-        }
-      } catch (err) {
-        if (active) showToast(err.message, 'error');
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-    loadInitial();
+    mountedRef.current = true;
     return () => {
-      active = false;
+      mountedRef.current = false;
     };
   }, []);
+
+  const loadInitial = useCallback(async () => {
+    try {
+      setLoading(true);
+      setLoadError('');
+      const [menuRes, areasRes] = await Promise.all([
+        api.getPublicMenu(),
+        api.getPublicServiceAreas(),
+      ]);
+      if (!mountedRef.current) return;
+      setMenuItems(menuRes.items || []);
+      const areaList = areasRes.areas || [];
+      setAreas(areaList);
+      if (areaList.length > 0) {
+        setSelectedAreaId((prev) => prev || String(areaList[0].id));
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setLoadError(err.message || 'Não foi possível carregar o cardápio.');
+      showToast(err.message, 'error');
+    } finally {
+      if (mountedRef.current) setLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    loadInitial();
+  }, [loadInitial]);
 
   const categories = useMemo(() => {
     const unique = new Set(menuItems.map((i) => i.category));
@@ -184,7 +214,10 @@ export function StorefrontPage({
   }, [filteredMenu]);
 
   const cartSubtotal = useMemo(() => {
-    return cart.reduce((sum, item) => sum + Number(item.sale_price) * item.quantity, 0);
+    return cart.reduce(
+      (sum, item) => sum + Number(item.unit_price_with_options ?? item.sale_price) * item.quantity,
+      0
+    );
   }, [cart]);
 
   useEffect(() => {
@@ -197,8 +230,15 @@ export function StorefrontPage({
       try {
         setQuoting(true);
         const res = await api.quoteOrder({
-          items: cart.map((c) => ({ menuItemId: c.id, quantity: c.quantity })),
-          serviceAreaId: selectedAreaId ? Number(selectedAreaId) : null,
+          items: cart.map((c) => ({
+            menuItemId: c.id,
+            quantity: c.quantity,
+            selectedOptionIds: Array.isArray(c.selectedOptionIds) ? c.selectedOptionIds : [],
+            notes: c.itemNotes || undefined,
+          })),
+          fulfillmentType,
+          serviceAreaId:
+            fulfillmentType === 'DELIVERY' && selectedAreaId ? Number(selectedAreaId) : null,
           couponCode: appliedCouponCode || undefined,
         });
         if (!cancelled) {
@@ -218,17 +258,44 @@ export function StorefrontPage({
     return () => {
       cancelled = true;
     };
-  }, [cart, selectedAreaId, appliedCouponCode]);
+  }, [cart, fulfillmentType, selectedAreaId, appliedCouponCode, showToast]);
 
-  function addToCart(product, qty = 1) {
+  function addToCart(product, qty = 1, optionsConfig = null) {
     if (!product.available) return;
+    if (!optionsConfig && Array.isArray(product.optionGroups) && product.optionGroups.length > 0) {
+      openProductModal(product);
+      return;
+    }
+
+    const selectedOptions = optionsConfig?.selectedOptions || [];
+    const selectedOptionIds = selectedOptions.map((opt) => opt.id);
+    const optionsDelta = selectedOptions.reduce((sum, opt) => sum + Number(opt.price_delta || 0), 0);
+    const cleanItemNotes = String(optionsConfig?.itemNotes || '').trim();
+    const cartKey = buildCartItemKey(product.id, selectedOptionIds, cleanItemNotes);
+    const unitPriceWithOptions = Number(product.sale_price) + optionsDelta;
+
     setCreatedOrder(null);
     setCart((prev) => {
-      const existing = prev.find((i) => i.id === product.id);
+      const existing = prev.find((i) => (i.cartKey || String(i.id)) === cartKey);
       if (existing) {
-        return prev.map((i) => (i.id === product.id ? { ...i, quantity: i.quantity + qty } : i));
+        return prev.map((i) =>
+          (i.cartKey || String(i.id)) === cartKey
+            ? { ...i, quantity: Math.min(100, i.quantity + qty) }
+            : i
+        );
       }
-      return [...prev, { ...product, quantity: qty }];
+      return [
+        ...prev,
+        {
+          ...product,
+          cartKey,
+          selectedOptionIds,
+          selectedOptions,
+          itemNotes: cleanItemNotes,
+          unit_price_with_options: unitPriceWithOptions,
+          quantity: Math.min(100, qty),
+        },
+      ];
     });
     showToast(`${qty}× ${product.name} adicionado à sacola.`, 'success');
   }
@@ -237,6 +304,79 @@ export function StorefrontPage({
     if (!product.available) return;
     setSelectedProduct(product);
     setModalQty(1);
+    setModalOptionIds([]);
+    setModalItemNotes('');
+    setModalOptionError('');
+  }
+
+  function toggleModalOption(group, optId) {
+    setModalOptionError('');
+    const groupOptionIds = new Set((group.items || []).map((o) => o.id));
+    setModalOptionIds((prev) => {
+      const isSelected = prev.includes(optId);
+      if (Number(group.max_select || 1) === 1) {
+        const others = prev.filter((id) => !groupOptionIds.has(id));
+        if (isSelected && !group.required && Number(group.min_select || 0) === 0) {
+          return others;
+        }
+        return [...others, optId];
+      }
+      if (isSelected) {
+        return prev.filter((id) => id !== optId);
+      }
+      const currentInGroup = prev.filter((id) => groupOptionIds.has(id)).length;
+      if (currentInGroup >= Number(group.max_select || 1)) {
+        setModalOptionError(
+          `Grupo "${group.name}" permite no máximo ${group.max_select} seleção(ões).`
+        );
+        return prev;
+      }
+      return [...prev, optId];
+    });
+  }
+
+  function handleConfirmModalAdd() {
+    if (!selectedProduct) return;
+    const groups = Array.isArray(selectedProduct.optionGroups)
+      ? selectedProduct.optionGroups
+      : [];
+    const selectedOptions = [];
+
+    for (const group of groups) {
+      const groupItems = group.items || [];
+      const chosenInGroup = groupItems.filter((opt) => modalOptionIds.includes(opt.id));
+      const effectiveMin = group.required
+        ? Math.max(1, Number(group.min_select || 0))
+        : Number(group.min_select || 0);
+      const maxSelect = Math.max(1, Number(group.max_select || 1));
+
+      if (chosenInGroup.length < effectiveMin) {
+        setModalOptionError(
+          `Selecione pelo menos ${effectiveMin} opção(ões) em "${group.name}".`
+        );
+        return;
+      }
+      if (chosenInGroup.length > maxSelect) {
+        setModalOptionError(
+          `Selecione no máximo ${maxSelect} opção(ões) em "${group.name}".`
+        );
+        return;
+      }
+      for (const opt of chosenInGroup) {
+        selectedOptions.push({
+          id: opt.id,
+          groupName: group.name,
+          name: opt.name,
+          price_delta: Number(opt.price_delta || 0),
+        });
+      }
+    }
+
+    addToCart(selectedProduct, modalQty, {
+      selectedOptions,
+      itemNotes: modalItemNotes,
+    });
+    setSelectedProduct(null);
   }
 
   function handleCardKeyDown(e, item) {
@@ -263,10 +403,14 @@ export function StorefrontPage({
     return () => window.removeEventListener('keydown', handleEscape);
   }, [selectedProduct, pixCheckoutModalOrder, mobileCartOpen, setMobileCartOpen]);
 
-  function updateQty(productId, delta) {
+  function updateQty(cartKey, delta) {
     setCart((prev) =>
       prev
-        .map((i) => (i.id === productId ? { ...i, quantity: i.quantity + delta } : i))
+        .map((i) =>
+          (i.cartKey || String(i.id)) === cartKey
+            ? { ...i, quantity: Math.min(100, i.quantity + delta) }
+            : i
+        )
         .filter((i) => i.quantity > 0)
     );
   }
@@ -290,29 +434,49 @@ export function StorefrontPage({
 
   async function handleSubmitOrder(e) {
     e.preventDefault();
+    if (submitting) return;
     if (cart.length === 0) {
       showToast('Sua sacola está vazia.', 'error');
       return;
     }
-    if (!selectedAreaId) {
+    if (fulfillmentType === 'DELIVERY' && !selectedAreaId) {
       showToast('Selecione o bairro de entrega.', 'error');
       return;
     }
 
+    const orderPayload = {
+      customerName,
+      customerPhone,
+      fulfillmentType,
+      serviceAreaId: fulfillmentType === 'DELIVERY' ? Number(selectedAreaId) : null,
+      addressStreet: fulfillmentType === 'DELIVERY' ? addressStreet : undefined,
+      addressNumber: fulfillmentType === 'DELIVERY' ? addressNumber : undefined,
+      addressComplement: fulfillmentType === 'DELIVERY' ? addressComplement : undefined,
+      paymentMethod,
+      notes,
+      couponCode: appliedCouponCode || undefined,
+      items: cart.map((c) => ({
+        menuItemId: c.id,
+        quantity: c.quantity,
+        selectedOptionIds: Array.isArray(c.selectedOptionIds) ? c.selectedOptionIds : [],
+        notes: c.itemNotes || undefined,
+      })),
+    };
+
+    const draftSignature = JSON.stringify(orderPayload);
+    if (idempotencyDraftRef.current.signature !== draftSignature) {
+      idempotencyDraftRef.current = {
+        signature: draftSignature,
+        key: generateClientIdempotencyKey(),
+      };
+    }
+
     try {
       setSubmitting(true);
-      const { order } = await api.createOrder({
-        customerName,
-        customerPhone,
-        serviceAreaId: Number(selectedAreaId),
-        addressStreet,
-        addressNumber,
-        addressComplement,
-        paymentMethod,
-        notes,
-        couponCode: appliedCouponCode || undefined,
-        items: cart.map((c) => ({ menuItemId: c.id, quantity: c.quantity })),
+      const { order } = await api.createOrder(orderPayload, {
+        idempotencyKey: idempotencyDraftRef.current.key,
       });
+      idempotencyDraftRef.current = { signature: '', key: generateClientIdempotencyKey() };
       setCreatedOrder(order);
       if (order.pix) {
         setPixCheckoutModalOrder(order);
@@ -322,7 +486,7 @@ export function StorefrontPage({
       setCouponInput('');
       setNotes('');
       setMobileCartOpen(false);
-      showToast(`Pedido ${order.order_code} enviado com sucesso.`, 'success');
+      showToast(`Pedido ${order.order_code} recebido! Aguardando confirmação da loja.`, 'success');
       if (onOrderCreated) onOrderCreated(order.order_code);
     } catch (err) {
       showToast(err.message, 'error');
@@ -332,17 +496,26 @@ export function StorefrontPage({
   }
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
-  const selectedArea = areas.find((a) => String(a.id) === String(selectedAreaId));
+  const selectedArea =
+    fulfillmentType === 'DELIVERY'
+      ? areas.find((a) => String(a.id) === String(selectedAreaId))
+      : null;
   const displaySubtotal = quote ? quote.subtotal : cartSubtotal;
-  const displayFee = quote ? quote.deliveryFee : Number(selectedArea?.delivery_fee || 0);
+  const displayFee =
+    fulfillmentType === 'PICKUP'
+      ? 0
+      : quote
+      ? quote.deliveryFee
+      : Number(selectedArea?.delivery_fee || 0);
   const displayDiscount = quote ? quote.discountAmount : 0;
   const displayTotal = quote
     ? quote.total
     : Math.max(0, cartSubtotal + displayFee - displayDiscount);
 
-  const freeMin = selectedArea?.free_shipping_min_order
-    ? Number(selectedArea.free_shipping_min_order)
-    : null;
+  const freeMin =
+    fulfillmentType === 'DELIVERY' && selectedArea?.free_shipping_min_order
+      ? Number(selectedArea.free_shipping_min_order)
+      : null;
   const remainingForFreeShipping =
     freeMin !== null ? Math.max(0, freeMin - displaySubtotal) : null;
   const freeShippingPct =
@@ -408,37 +581,58 @@ export function StorefrontPage({
 
       {createdOrder && (
         <div className="card order-confirmed-card">
-          <div className="flex-between">
+          <div className="flex-between" style={{ gap: 12, flexWrap: 'wrap' }}>
             <div>
-              <span className="badge badge-green">
+              <span className="badge badge-amber">
                 <CheckIcon size={13} />
-                Pedido confirmado pela loja
+                Pedido recebido — aguardando confirmação
               </span>
               <h2 style={{ marginTop: 10, fontSize: '1.65rem' }}>
                 Código {createdOrder.order_code}
               </h2>
               <div className="order-confirmed-meta tabular">
                 <span>
-                  Entrega em <strong>{createdOrder.neighborhood_snapshot}</strong>
+                  {createdOrder.fulfillment_type === 'PICKUP' ? (
+                    <strong>Retirada no balcão</strong>
+                  ) : (
+                    <>
+                      Entrega em <strong>{createdOrder.neighborhood_snapshot}</strong>
+                    </>
+                  )}
                 </span>
                 <span>
                   Total <strong>{formatBRL(createdOrder.total)}</strong>
                 </span>
-                <span>
-                  Previsão aproximada <strong>{createdOrder.estimatedMinutes || 40} min</strong>
-                </span>
-                {createdOrder.payment_method !== 'PIX' && (
-                  <span>Pagamento na entrega ou retirada</span>
+                {createdOrder.fulfillment_type !== 'PICKUP' && (
+                  <span>
+                    Previsão aproximada <strong>{createdOrder.estimatedMinutes || 40} min</strong>
+                  </span>
                 )}
+                <span>
+                  {createdOrder.payment_method === 'PIX'
+                    ? 'Pagamento PIX pendente'
+                    : 'Pagamento na entrega ou retirada'}
+                </span>
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setCreatedOrder(null)}
-            >
-              Fechar
-            </button>
+            <div className="flex-gap">
+              {onOpenTrack && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => onOpenTrack(createdOrder.order_code)}
+                >
+                  Acompanhar pedido
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setCreatedOrder(null)}
+              >
+                Fechar
+              </button>
+            </div>
           </div>
           {createdOrder.pix && (
             <PixPaymentCard
@@ -517,7 +711,9 @@ export function StorefrontPage({
               <div className="highlights-grid">
                 {featuredItems.map((item) => {
                   const visual = getCategoryVisual(item.category);
-                  const inCart = cart.find((c) => c.id === item.id);
+                  const totalInCart = cart
+                    .filter((c) => c.id === item.id)
+                    .reduce((sum, c) => sum + c.quantity, 0);
                   return (
                     <article
                       key={item.id}
@@ -537,7 +733,7 @@ export function StorefrontPage({
                             <span className="media-placeholder-caption">{visual.label}</span>
                           </div>
                         )}
-                        {inCart ? (
+                        {totalInCart > 0 ? (
                           <button
                             type="button"
                             className="quick-qty-badge"
@@ -547,7 +743,7 @@ export function StorefrontPage({
                               addToCart(item, 1);
                             }}
                           >
-                            {inCart.quantity}×
+                            {totalInCart}×
                           </button>
                         ) : (
                           <button
@@ -575,11 +771,36 @@ export function StorefrontPage({
           )}
 
           {loading ? (
-            <div className="card">Carregando cardápio...</div>
+            <LoadingState
+              title="Carregando cardápio..."
+              description="Buscando opções disponíveis e bairros atendidos."
+              rows={4}
+            />
+          ) : loadError ? (
+            <ErrorState
+              title="Não foi possível carregar o cardápio"
+              message={loadError}
+              onRetry={loadInitial}
+            />
           ) : groupedByCategory.length === 0 ? (
-            <div className="card">
-              Nenhum doce encontrado para este filtro. Tente outro termo ou limpe a busca.
-            </div>
+            <EmptyState
+              icon={<SearchIcon size={22} />}
+              title="Nenhum item encontrado"
+              description="Não encontramos produtos para este filtro. Tente outro termo ou limpe a busca."
+              action={
+                (category !== 'Todos' || search.trim()) && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setCategory('Todos');
+                      setSearch('');
+                    }}
+                  >
+                    Limpar filtros
+                  </Button>
+                )
+              }
+            />
           ) : (
             groupedByCategory.map(([catName, items]) => (
               <section key={catName} className="category-section">
@@ -592,7 +813,9 @@ export function StorefrontPage({
 
                 <div className="menu-grid">
                   {items.map((item) => {
-                    const inCart = cart.find((c) => c.id === item.id);
+                    const totalInCart = cart
+                      .filter((c) => c.id === item.id)
+                      .reduce((sum, c) => sum + c.quantity, 0);
                     const visual = getCategoryVisual(item.category);
                     return (
                       <article
@@ -616,7 +839,7 @@ export function StorefrontPage({
                           )}
 
                           {item.available &&
-                            (inCart ? (
+                            (totalInCart > 0 ? (
                               <button
                                 type="button"
                                 className="quick-qty-badge"
@@ -626,7 +849,7 @@ export function StorefrontPage({
                                   addToCart(item, 1);
                                 }}
                               >
-                                {inCart.quantity} +
+                                {totalInCart} +
                               </button>
                             ) : (
                               <button
@@ -694,9 +917,11 @@ export function StorefrontPage({
             <div className="flex-between">
               <div>
                 <h2 style={{ fontSize: '1.5rem' }}>Sua sacola</h2>
-                {selectedArea && (
+                {fulfillmentType === 'PICKUP' ? (
+                  <div className="muted">Retirada no balcão</div>
+                ) : selectedArea ? (
                   <div className="muted">Entrega em {selectedArea.neighborhood}</div>
-                )}
+                ) : null}
               </div>
               <div className="flex-gap">
                 {cart.length > 0 && (
@@ -750,49 +975,84 @@ export function StorefrontPage({
                 </div>
               )}
 
-              {cart.map((item) => (
-                <div key={item.id} className="cart-item">
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{item.name}</div>
-                    <div className="muted tabular">
-                      {formatBRL(Number(item.sale_price) * item.quantity)}
+              {cart.map((item) => {
+                const itemKey = item.cartKey || String(item.id);
+                const unitPrice = Number(item.unit_price_with_options ?? item.sale_price);
+                return (
+                  <div key={itemKey} className="cart-item">
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{item.name}</div>
+                      {Array.isArray(item.selectedOptions) && item.selectedOptions.length > 0 && (
+                        <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>
+                          {item.selectedOptions.map((opt) => opt.name).join(', ')}
+                        </div>
+                      )}
+                      {item.itemNotes && (
+                        <div className="muted" style={{ fontSize: '0.76rem', marginTop: 2 }}>
+                          Obs.: {item.itemNotes}
+                        </div>
+                      )}
+                      <div className="muted tabular">
+                        {formatBRL(unitPrice * item.quantity)}
+                      </div>
+                    </div>
+                    <div className="qty-control">
+                      <button
+                        type="button"
+                        aria-label={`Diminuir quantidade de ${item.name}`}
+                        onClick={() => updateQty(itemKey, -1)}
+                      >
+                        {item.quantity === 1 ? <TrashIcon size={14} /> : <MinusIcon size={14} />}
+                      </button>
+                      <span className="qty-value">{item.quantity}</span>
+                      <button
+                        type="button"
+                        aria-label={`Aumentar quantidade de ${item.name}`}
+                        onClick={() => updateQty(itemKey, 1)}
+                      >
+                        <PlusIcon size={14} />
+                      </button>
                     </div>
                   </div>
-                  <div className="qty-control">
-                    <button
-                      type="button"
-                      aria-label={`Diminuir quantidade de ${item.name}`}
-                      onClick={() => updateQty(item.id, -1)}
-                    >
-                      {item.quantity === 1 ? <TrashIcon size={14} /> : <MinusIcon size={14} />}
-                    </button>
-                    <span className="qty-value">{item.quantity}</span>
-                    <button
-                      type="button"
-                      aria-label={`Aumentar quantidade de ${item.name}`}
-                      onClick={() => updateQty(item.id, 1)}
-                    >
-                      <PlusIcon size={14} />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
 
               <div className="field" style={{ marginTop: 14 }}>
-                <label>Bairro para entrega</label>
-                <select
-                  className="input"
-                  value={selectedAreaId}
-                  onChange={(e) => setSelectedAreaId(e.target.value)}
-                >
-                  <option value="">Selecione o bairro...</option>
-                  {areas.map((area) => (
-                    <option key={area.id} value={area.id}>
-                      {area.neighborhood} — {formatBRL(area.delivery_fee)} ({area.estimated_minutes} min)
-                    </option>
+                <label>Recebimento</label>
+                <div className="payment-chips">
+                  {[
+                    { id: 'DELIVERY', label: 'Entrega' },
+                    { id: 'PICKUP', label: 'Retirada no balcão' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`payment-chip ${fulfillmentType === opt.id ? 'active' : ''}`}
+                      onClick={() => setFulfillmentType(opt.id)}
+                    >
+                      <span>{opt.label}</span>
+                    </button>
                   ))}
-                </select>
+                </div>
               </div>
+
+              {fulfillmentType === 'DELIVERY' && (
+                <div className="field" style={{ marginTop: 10 }}>
+                  <label>Bairro para entrega</label>
+                  <select
+                    className="input"
+                    value={selectedAreaId}
+                    onChange={(e) => setSelectedAreaId(e.target.value)}
+                  >
+                    <option value="">Selecione o bairro...</option>
+                    {areas.map((area) => (
+                      <option key={area.id} value={area.id}>
+                        {area.neighborhood} — {formatBRL(area.delivery_fee)} ({area.estimated_minutes} min)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <form onSubmit={handleApplyCoupon} style={{ marginTop: 12 }}>
                 <div className="field">
@@ -837,9 +1097,9 @@ export function StorefrontPage({
                   <span>{formatBRL(displaySubtotal)}</span>
                 </div>
                 <div className="summary-row">
-                  <span>Taxa de entrega</span>
+                  <span>{fulfillmentType === 'PICKUP' ? 'Retirada no balcão' : 'Taxa de entrega'}</span>
                   <span>
-                    {quote?.freeShippingApplied ? (
+                    {fulfillmentType === 'PICKUP' || quote?.freeShippingApplied ? (
                       <span className="badge badge-green">Grátis</span>
                     ) : (
                       formatBRL(displayFee)
@@ -882,44 +1142,48 @@ export function StorefrontPage({
                     placeholder="(11) 99999-9999"
                   />
                 </div>
-                <div className="form-grid">
-                  <div className="field">
-                    <label>Rua / Avenida *</label>
-                    <input
-                      className="input"
-                      required
-                      value={addressStreet}
-                      onChange={(e) => setAddressStreet(e.target.value)}
-                      placeholder="Rua das Flores"
-                    />
-                  </div>
-                  <div className="field">
-                    <label>Número *</label>
-                    <input
-                      className="input"
-                      required
-                      value={addressNumber}
-                      onChange={(e) => setAddressNumber(e.target.value)}
-                      placeholder="123"
-                    />
-                  </div>
-                </div>
-                <div className="field">
-                  <label>Complemento / Referência</label>
-                  <input
-                    className="input"
-                    value={addressComplement}
-                    onChange={(e) => setAddressComplement(e.target.value)}
-                    placeholder="Apto 42, Bloco B"
-                  />
-                </div>
+                {fulfillmentType === 'DELIVERY' && (
+                  <>
+                    <div className="form-grid">
+                      <div className="field">
+                        <label>Rua / Avenida *</label>
+                        <input
+                          className="input"
+                          required
+                          value={addressStreet}
+                          onChange={(e) => setAddressStreet(e.target.value)}
+                          placeholder="Rua das Flores"
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Número *</label>
+                        <input
+                          className="input"
+                          required
+                          value={addressNumber}
+                          onChange={(e) => setAddressNumber(e.target.value)}
+                          placeholder="123"
+                        />
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label>Complemento / Referência</label>
+                      <input
+                        className="input"
+                        value={addressComplement}
+                        onChange={(e) => setAddressComplement(e.target.value)}
+                        placeholder="Apto 42, Bloco B"
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div className="field">
                   <label>Forma de pagamento</label>
                   <div className="payment-chips">
                     {[
                       { id: 'PIX', label: 'PIX', Icon: QrCodeIcon },
-                      { id: 'CARTAO_ENTREGA', label: 'Cartão', Icon: CreditCardIcon },
+                      { id: 'CARTAO', label: 'Cartão', Icon: CreditCardIcon },
                       { id: 'DINHEIRO', label: 'Dinheiro', Icon: BanknoteIcon },
                     ].map(({ id, label, Icon }) => (
                       <button
@@ -935,13 +1199,13 @@ export function StorefrontPage({
                   </div>
                   <div className="muted" style={{ marginTop: 4, fontSize: '0.8rem' }}>
                     {paymentMethod === 'PIX'
-                      ? 'O QR Code e a Chave PIX serão gerados na etapa seguinte.'
+                      ? 'O QR Code e a Chave PIX serão gerados na etapa seguinte (pagamento aguardando confirmação).'
                       : 'Pagamento realizado na entrega ou retirada.'}
                   </div>
                 </div>
 
                 <div className="field">
-                  <label>Observações</label>
+                  <label>Observações do pedido</label>
                   <input
                     className="input"
                     value={notes}
@@ -954,7 +1218,7 @@ export function StorefrontPage({
                   type="submit"
                   className="btn btn-primary tabular"
                   style={{ marginTop: 6, padding: '13px 16px', fontSize: '0.94rem' }}
-                  disabled={submitting || !selectedAreaId}
+                  disabled={submitting || (fulfillmentType === 'DELIVERY' && !selectedAreaId)}
                 >
                   {submitting
                     ? 'Enviando pedido...'
@@ -1024,6 +1288,91 @@ export function StorefrontPage({
               {formatBRL(selectedProduct.sale_price)}
             </div>
 
+            {Array.isArray(selectedProduct.optionGroups) && selectedProduct.optionGroups.length > 0 && (
+              <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                {selectedProduct.optionGroups.map((group) => {
+                  const effectiveMin = group.required
+                    ? Math.max(1, Number(group.min_select || 0))
+                    : Number(group.min_select || 0);
+                  const maxSelect = Math.max(1, Number(group.max_select || 1));
+                  const isSingle = maxSelect === 1;
+                  return (
+                    <div
+                      key={group.id}
+                      style={{
+                        border: '1px solid var(--border)',
+                        borderRadius: 10,
+                        padding: 12,
+                      }}
+                    >
+                      <div className="flex-between" style={{ marginBottom: 8 }}>
+                        <div>
+                          <strong style={{ fontSize: '0.94rem' }}>{group.name}</strong>
+                          <div className="muted" style={{ fontSize: '0.78rem' }}>
+                            {isSingle ? 'Escolha 1 opção' : `Escolha de ${effectiveMin} até ${maxSelect}`}
+                          </div>
+                        </div>
+                        <span className={`badge ${effectiveMin > 0 ? 'badge-amber' : 'badge-neutral'}`}>
+                          {effectiveMin > 0 ? 'Obrigatório' : 'Opcional'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {(group.items || []).map((opt) => {
+                          const checked = modalOptionIds.includes(opt.id);
+                          return (
+                            <label
+                              key={opt.id}
+                              className="flex-between"
+                              style={{
+                                padding: '6px 8px',
+                                borderRadius: 8,
+                                cursor: 'pointer',
+                                background: checked ? 'rgba(0,0,0,0.04)' : 'transparent',
+                                fontSize: '0.88rem',
+                              }}
+                            >
+                              <span className="flex-gap">
+                                <input
+                                  type={isSingle ? 'radio' : 'checkbox'}
+                                  name={`option-group-${group.id}`}
+                                  checked={checked}
+                                  onChange={() => toggleModalOption(group, opt.id)}
+                                />
+                                <span>{opt.name}</span>
+                              </span>
+                              <span className="muted tabular">
+                                {Number(opt.price_delta) > 0
+                                  ? `+ ${formatBRL(opt.price_delta)}`
+                                  : 'Incluso'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="field" style={{ marginTop: 14 }}>
+              <label htmlFor="modal-item-notes">Observação do item (opcional)</label>
+              <input
+                id="modal-item-notes"
+                className="input"
+                maxLength={250}
+                value={modalItemNotes}
+                onChange={(e) => setModalItemNotes(e.target.value)}
+                placeholder="Ex: sem granulado, embalagem separada"
+              />
+            </div>
+
+            {modalOptionError && (
+              <div style={{ marginTop: 10, color: 'var(--red)', fontSize: '0.84rem', fontWeight: 600 }}>
+                {modalOptionError}
+              </div>
+            )}
+
             <div className="flex-between modal-actions-row">
               <div className="qty-control" style={{ padding: '4px 8px' }}>
                 <button
@@ -1037,7 +1386,7 @@ export function StorefrontPage({
                 <button
                   type="button"
                   aria-label="Aumentar quantidade"
-                  onClick={() => setModalQty((q) => q + 1)}
+                  onClick={() => setModalQty((q) => Math.min(100, q + 1))}
                 >
                   <PlusIcon size={15} />
                 </button>
@@ -1046,12 +1395,18 @@ export function StorefrontPage({
               <button
                 type="button"
                 className="btn btn-primary tabular modal-add-btn"
-                onClick={() => {
-                  addToCart(selectedProduct, modalQty);
-                  setSelectedProduct(null);
-                }}
+                onClick={handleConfirmModalAdd}
               >
-                Adicionar à sacola ({formatBRL(Number(selectedProduct.sale_price) * modalQty)})
+                Adicionar à sacola (
+                {formatBRL(
+                  (Number(selectedProduct.sale_price) +
+                    (selectedProduct.optionGroups || [])
+                      .flatMap((g) => g.items || [])
+                      .filter((o) => modalOptionIds.includes(o.id))
+                      .reduce((sum, o) => sum + Number(o.price_delta || 0), 0)) *
+                    modalQty
+                )}
+                )
               </button>
             </div>
           </div>
@@ -1069,7 +1424,7 @@ export function StorefrontPage({
           >
             <div className="flex-between" style={{ marginBottom: 8 }}>
               <div>
-                <span className="badge badge-green">Etapa 2 de 2 — Pagamento via PIX</span>
+                <span className="badge badge-amber">Etapa 2 de 2 — Pagamento PIX pendente</span>
                 <h2 id="pix-modal-title" style={{ marginTop: 8, fontSize: '1.55rem' }}>
                   Pedido {pixCheckoutModalOrder.order_code}
                 </h2>
@@ -1084,8 +1439,17 @@ export function StorefrontPage({
               </button>
             </div>
             <p className="muted">
-              Realize o pagamento usando o QR Code, a Chave PIX ou o PIX Copia e Cola abaixo para confirmar sua entrega em{' '}
-              <strong>{pixCheckoutModalOrder.neighborhood_snapshot}</strong>.
+              Realize o pagamento usando o QR Code, a Chave PIX ou o PIX Copia e Cola abaixo{' '}
+              {pixCheckoutModalOrder.fulfillment_type === 'PICKUP' ? (
+                <>
+                  para confirmar sua <strong>retirada no balcão</strong>.
+                </>
+              ) : (
+                <>
+                  para confirmar sua entrega em{' '}
+                  <strong>{pixCheckoutModalOrder.neighborhood_snapshot}</strong>.
+                </>
+              )}
             </p>
             <PixPaymentCard
               pix={pixCheckoutModalOrder.pix}
@@ -1097,9 +1461,13 @@ export function StorefrontPage({
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => setPixCheckoutModalOrder(null)}
+                onClick={() => {
+                  const code = pixCheckoutModalOrder.order_code;
+                  setPixCheckoutModalOrder(null);
+                  if (onOpenTrack) onOpenTrack(code);
+                }}
               >
-                Concluir pagamento PIX
+                Fechar e acompanhar pedido
               </button>
             </div>
           </div>

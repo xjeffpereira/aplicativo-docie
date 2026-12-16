@@ -108,16 +108,10 @@ export function generatePixPayload({
 }
 
 /**
- * Generate both PIX Copia e Cola string and PNG Data URL QR Code.
+ * Build deterministic PIX metadata and EMV payload synchronously (safe to run inside DB transactions).
  */
-export async function generatePixCharge(params) {
+export function buildPixChargeSummary(params) {
   const payload = generatePixPayload(params);
-  const qrCodeDataUrl = await QRCode.toDataURL(payload, {
-    width: 260,
-    margin: 2,
-    errorCorrectionLevel: 'M',
-  });
-
   const cleanTxid =
     String(params.txid || '***')
       .replace(/[^A-Za-z0-9]/g, '')
@@ -125,7 +119,6 @@ export async function generatePixCharge(params) {
 
   return {
     payload,
-    qrCodeDataUrl,
     txid: cleanTxid,
     pixKey: normalizePixKey(params.pixKey, params.keyType),
     merchantName: (stripAccents(params.merchantName).toUpperCase() || 'LOJA').slice(0, 25),
@@ -135,13 +128,40 @@ export async function generatePixCharge(params) {
 }
 
 /**
+ * Render a PNG Data URL QR Code from an EMV PIX payload (CPU-bound; call outside DB locks).
+ */
+export async function renderPixQrCode(payload) {
+  return QRCode.toDataURL(payload, {
+    width: 260,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+  });
+}
+
+/**
+ * Generate both PIX Copia e Cola string and PNG Data URL QR Code.
+ */
+export async function generatePixCharge(params) {
+  const summary = buildPixChargeSummary(params);
+  const qrCodeDataUrl = await renderPixQrCode(summary.payload);
+  return {
+    ...summary,
+    qrCodeDataUrl,
+  };
+}
+
+/**
  * Load store PIX settings from PostgreSQL (with safe fallback).
  */
-export async function getStorePixSettings(db) {
-  const { rows } = await db.query(`SELECT * FROM store_settings WHERE id = 1 LIMIT 1`);
+export async function getStorePixSettings(db, tenantId = 1) {
+  const { rows } = await db.query(
+    `SELECT * FROM store_settings WHERE tenant_id = $1 LIMIT 1`,
+    [tenantId]
+  );
   if (rows.length > 0) return rows[0];
   return {
     id: 1,
+    tenant_id: tenantId,
     store_name: 'Dociê Confeitaria',
     pix_enabled: true,
     pix_key_type: 'EMAIL',

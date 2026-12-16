@@ -12,6 +12,7 @@
     "dev:backend": "pnpm --filter ./backend dev",
     "dev:frontend": "pnpm --filter ./frontend dev",
     "build": "pnpm --filter ./frontend build",
+    "typecheck": "pnpm --filter ./frontend typecheck",
     "test": "pnpm --filter ./backend test",
     "cf:build": "pnpm build && node scripts/build-cloudflare.mjs",
     "cf:check": "pnpm cf:build && cf deploy --prebuilt --dry-run",

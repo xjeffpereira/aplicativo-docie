@@ -1,36 +1,33 @@
+import {
+  calculatePercentDiffDecimal,
+  calculateSuggestedPriceDecimal,
+  mulMoneyByQty,
+  roundMoney,
+  subMoney,
+  sumRecipeCost,
+} from '../utils/decimal.js';
 import { roundCurrency } from './couponService.js';
 
 /**
  * Calculate the production cost of a menu item from its recipe (ingredients in stock).
  */
-export async function calculateMenuItemCost(db, menuItemId) {
+export async function calculateMenuItemCost(db, menuItemId, tenantId = 1) {
   const { rows } = await db.query(
     `SELECT mii.quantity_required, si.unit_cost
      FROM menu_item_ingredients mii
      JOIN stock_items si ON si.id = mii.stock_item_id
-     WHERE mii.menu_item_id = $1`,
-    [menuItemId]
+     WHERE mii.menu_item_id = $1 AND si.tenant_id = $2`,
+    [menuItemId, tenantId]
   );
 
-  const totalCost = rows.reduce(
-    (sum, row) => sum + Number(row.quantity_required) * Number(row.unit_cost),
-    0
-  );
-  return roundCurrency(totalCost);
+  return sumRecipeCost(rows);
 }
 
 /**
  * Calculate suggested selling price given production cost and target profit margin (%).
- * Margin formula: sale_price = cost / (1 - target_margin_pct / 100).
- * Falls back to markup if margin >= 95% to prevent division near zero.
  */
 export function calculateSuggestedPrice(cost, targetMarginPct = 60) {
-  const cleanCost = Number(cost);
-  if (cleanCost <= 0) return 0;
-  const margin = Math.min(Math.max(Number(targetMarginPct) || 60, 5), 90);
-  const rawPrice = cleanCost / (1 - margin / 100);
-  // Round nicely to .90 or nearest 0.10 for practical menu pricing, or keep 2 decimals
-  return roundCurrency(rawPrice);
+  return calculateSuggestedPriceDecimal(cost, targetMarginPct);
 }
 
 /**
@@ -44,31 +41,33 @@ export async function generateSuggestionsForStockChange(
   newStockUnitCost,
   options = {}
 ) {
-  const { isPromotion = false, stockItemName = 'Insumo', minDiffPct = 2 } = options;
+  const { isPromotion = false, stockItemName = 'Insumo', minDiffPct = 2, tenantId = 1 } = options;
 
   const { rows: impactedItems } = await db.query(
     `SELECT mi.*, mii.quantity_required
      FROM menu_items mi
      JOIN menu_item_ingredients mii ON mii.menu_item_id = mi.id
-     WHERE mii.stock_item_id = $1`,
-    [stockItemId]
+     WHERE mii.stock_item_id = $1 AND mi.tenant_id = $2`,
+    [stockItemId, tenantId]
   );
 
   const createdSuggestions = [];
-  const stockDeltaPerUnit = Number(newStockUnitCost) - Number(previousStockUnitCost);
+  const prevUnitCost = roundMoney(previousStockUnitCost);
+  const nextUnitCost = roundMoney(newStockUnitCost);
 
   for (const item of impactedItems) {
-    const newCost = await calculateMenuItemCost(db, item.id);
-    const qtyUsed = Number(item.quantity_required);
-    const previousCost = roundCurrency(Math.max(0, newCost - stockDeltaPerUnit * qtyUsed));
+    const newCost = await calculateMenuItemCost(db, item.id, tenantId);
+    const prevSlice = mulMoneyByQty(prevUnitCost, item.quantity_required);
+    const nextSlice = mulMoneyByQty(nextUnitCost, item.quantity_required);
+    const previousCost = Math.max(0, subMoney(newCost, subMoney(nextSlice, prevSlice)));
 
-    const currentSalePrice = Number(item.sale_price);
+    const currentSalePrice = roundMoney(item.sale_price);
     const suggestedPrice = calculateSuggestedPrice(newCost, Number(item.target_margin_pct));
     if (suggestedPrice <= 0) continue;
 
-    const priceDiff = roundCurrency(suggestedPrice - currentSalePrice);
+    const priceDiff = subMoney(suggestedPrice, currentSalePrice);
     const priceDiffPct =
-      currentSalePrice > 0 ? roundCurrency((priceDiff / currentSalePrice) * 100) : 0;
+      currentSalePrice > 0 ? calculatePercentDiffDecimal(priceDiff, currentSalePrice) : 0;
 
     // Only suggest if the difference is meaningful (>= minDiffPct%) or if stock is in promotion
     if (Math.abs(priceDiffPct) < minDiffPct && !isPromotion) {
@@ -80,7 +79,7 @@ export async function generateSuggestionsForStockChange(
 
     if (newCost > previousCost && suggestedPrice > currentSalePrice) {
       suggestionType = 'COST_INCREASE';
-      reason = `Custo de "${stockItemName}" subiu (de R$ ${Number(previousStockUnitCost).toFixed(2)} para R$ ${Number(newStockUnitCost).toFixed(2)}). Ajuste recomendado para preservar margem de ${Number(item.target_margin_pct).toFixed(0)}%.`;
+      reason = `Custo de "${stockItemName}" subiu (de R$ ${prevUnitCost.toFixed(2)} para R$ ${nextUnitCost.toFixed(2)}). Ajuste recomendado para preservar margem de ${Number(item.target_margin_pct).toFixed(0)}%.`;
     } else if (isPromotion || newCost < previousCost) {
       suggestionType = 'PROMO_OPPORTUNITY';
       if (suggestedPrice < currentSalePrice) {
@@ -96,16 +95,16 @@ export async function generateSuggestionsForStockChange(
     await db.query(
       `UPDATE price_suggestions
        SET status = 'DISMISSED', resolved_at = NOW()
-       WHERE menu_item_id = $1 AND status = 'PENDING'`,
-      [item.id]
+       WHERE menu_item_id = $1 AND status = 'PENDING' AND tenant_id = $2`,
+      [item.id, tenantId]
     );
 
     const { rows: inserted } = await db.query(
       `INSERT INTO price_suggestions (
         menu_item_id, trigger_stock_item_id, previous_cost, new_cost,
         current_sale_price, suggested_sale_price, price_diff, price_diff_pct,
-        suggestion_type, reason, status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING')
+        suggestion_type, reason, status, tenant_id
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING', $11)
       RETURNING *`,
       [
         item.id,
@@ -118,6 +117,7 @@ export async function generateSuggestionsForStockChange(
         priceDiffPct,
         suggestionType,
         reason,
+        tenantId,
       ]
     );
 
@@ -130,19 +130,38 @@ export async function generateSuggestionsForStockChange(
 /**
  * Scan all menu items and generate suggestions wherever current margin deviates from target margin.
  */
-export async function generateAllMarginSuggestions(db, minDiffPct = 3) {
-  const { rows: items } = await db.query(`SELECT * FROM menu_items ORDER BY id`);
+export async function generateAllMarginSuggestions(db, minDiffPct = 3, tenantId = 1) {
+  const { rows: items } = await db.query(
+    `SELECT * FROM menu_items WHERE tenant_id = $1 ORDER BY id`,
+    [tenantId]
+  );
+  const { rows: allIngredients } = await db.query(
+    `SELECT mii.menu_item_id, mii.quantity_required, si.unit_cost
+     FROM menu_item_ingredients mii
+     JOIN stock_items si ON si.id = mii.stock_item_id
+     WHERE si.tenant_id = $1`,
+    [tenantId]
+  );
+
+  const ingredientsByItem = new Map();
+  for (const ing of allIngredients) {
+    if (!ingredientsByItem.has(ing.menu_item_id)) {
+      ingredientsByItem.set(ing.menu_item_id, []);
+    }
+    ingredientsByItem.get(ing.menu_item_id).push(ing);
+  }
+
   const created = [];
 
   for (const item of items) {
-    const cost = await calculateMenuItemCost(db, item.id);
+    const cost = sumRecipeCost(ingredientsByItem.get(item.id) || []);
     if (cost <= 0) continue;
 
-    const currentSalePrice = Number(item.sale_price);
+    const currentSalePrice = roundMoney(item.sale_price);
     const suggestedPrice = calculateSuggestedPrice(cost, Number(item.target_margin_pct));
-    const priceDiff = roundCurrency(suggestedPrice - currentSalePrice);
+    const priceDiff = subMoney(suggestedPrice, currentSalePrice);
     const priceDiffPct =
-      currentSalePrice > 0 ? roundCurrency((priceDiff / currentSalePrice) * 100) : 0;
+      currentSalePrice > 0 ? calculatePercentDiffDecimal(priceDiff, currentSalePrice) : 0;
 
     if (Math.abs(priceDiffPct) < minDiffPct) continue;
 
@@ -155,16 +174,16 @@ export async function generateAllMarginSuggestions(db, minDiffPct = 3) {
     await db.query(
       `UPDATE price_suggestions
        SET status = 'DISMISSED', resolved_at = NOW()
-       WHERE menu_item_id = $1 AND status = 'PENDING'`,
-      [item.id]
+       WHERE menu_item_id = $1 AND status = 'PENDING' AND tenant_id = $2`,
+      [item.id, tenantId]
     );
 
     const { rows } = await db.query(
       `INSERT INTO price_suggestions (
         menu_item_id, trigger_stock_item_id, previous_cost, new_cost,
         current_sale_price, suggested_sale_price, price_diff, price_diff_pct,
-        suggestion_type, reason, status
-      ) VALUES ($1, NULL, $2, $2, $3, $4, $5, $6, $7, $8, 'PENDING')
+        suggestion_type, reason, status, tenant_id
+      ) VALUES ($1, NULL, $2, $2, $3, $4, $5, $6, $7, $8, 'PENDING', $9)
       RETURNING *`,
       [
         item.id,
@@ -175,6 +194,7 @@ export async function generateAllMarginSuggestions(db, minDiffPct = 3) {
         priceDiffPct,
         suggestionType,
         reason,
+        tenantId,
       ]
     );
     created.push(rows[0]);

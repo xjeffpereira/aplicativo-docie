@@ -124,7 +124,7 @@ export function calculateChannelPrice(basePrice, commissionPct = 0) {
 /**
  * Evaluate affected menu items and enqueue PAUSE / UNPAUSE transitions for enabled channels.
  */
-export async function enqueueAvailabilitySyncForMenuItems(client, menuItemIds = []) {
+export async function enqueueAvailabilitySyncForMenuItems(client, menuItemIds = [], tenantId = 1) {
   const cleanIds = [...new Set(menuItemIds.map((id) => Number(id)).filter(Boolean))];
   if (cleanIds.length === 0) return [];
 
@@ -132,7 +132,8 @@ export async function enqueueAvailabilitySyncForMenuItems(client, menuItemIds = 
   try {
     const res = await client.query(
       `SELECT * FROM channel_integrations
-       WHERE enabled = TRUE AND auto_pause_out_of_stock = TRUE`
+       WHERE enabled = TRUE AND auto_pause_out_of_stock = TRUE AND tenant_id = $1`,
+      [tenantId]
     );
     integrations = res.rows || [];
   } catch (err) {
@@ -143,8 +144,8 @@ export async function enqueueAvailabilitySyncForMenuItems(client, menuItemIds = 
   if (integrations.length === 0) return [];
 
   const { rows: menuRows } = await client.query(
-    `SELECT * FROM menu_items WHERE id = ANY($1::int[])`,
-    [cleanIds]
+    `SELECT * FROM menu_items WHERE id = ANY($1::int[]) AND tenant_id = $2`,
+    [cleanIds, tenantId]
   );
   if (menuRows.length === 0) return [];
 
@@ -152,8 +153,8 @@ export async function enqueueAvailabilitySyncForMenuItems(client, menuItemIds = 
     `SELECT mii.menu_item_id, mii.quantity_required, si.quantity AS stock_quantity
      FROM menu_item_ingredients mii
      JOIN stock_items si ON si.id = mii.stock_item_id
-     WHERE mii.menu_item_id = ANY($1::int[])`,
-    [cleanIds]
+     WHERE mii.menu_item_id = ANY($1::int[]) AND si.tenant_id = $2`,
+    [cleanIds, tenantId]
   );
 
   const ingByMenu = new Map();
@@ -207,10 +208,10 @@ export async function enqueueAvailabilitySyncForMenuItems(client, menuItemIds = 
         };
 
         const { rows: taskRows } = await client.query(
-          `INSERT INTO channel_sync_queue (integration_id, menu_item_id, action, payload_json, status)
-           VALUES ($1, $2, $3, $4::jsonb, 'PENDING')
+          `INSERT INTO channel_sync_queue (integration_id, menu_item_id, action, payload_json, status, tenant_id)
+           VALUES ($1, $2, $3, $4::jsonb, 'PENDING', $5)
            RETURNING *`,
-          [integration.id, item.id, action, JSON.stringify(payload)]
+          [integration.id, item.id, action, JSON.stringify(payload), tenantId]
         );
         if (taskRows[0]) queuedTasks.push(taskRows[0]);
       }
@@ -245,17 +246,18 @@ export async function enqueueAvailabilitySyncForMenuItems(client, menuItemIds = 
 /**
  * Recalculate channel availability for every menu item that uses any of the given stock items.
  */
-export async function recalculateStockImpact(client, stockItemIds = []) {
+export async function recalculateStockImpact(client, stockItemIds = [], tenantId = 1) {
   const cleanIds = [...new Set(stockItemIds.map((id) => Number(id)).filter(Boolean))];
   if (cleanIds.length === 0) return [];
 
   const { rows } = await client.query(
-    `SELECT DISTINCT menu_item_id
-     FROM menu_item_ingredients
-     WHERE stock_item_id = ANY($1::int[])`,
-    [cleanIds]
+    `SELECT DISTINCT mii.menu_item_id
+     FROM menu_item_ingredients mii
+     JOIN menu_items mi ON mi.id = mii.menu_item_id
+     WHERE mii.stock_item_id = ANY($1::int[]) AND mi.tenant_id = $2`,
+    [cleanIds, tenantId]
   );
 
   const menuIds = rows.map((r) => r.menu_item_id);
-  return enqueueAvailabilitySyncForMenuItems(client, menuIds);
+  return enqueueAvailabilitySyncForMenuItems(client, menuIds, tenantId);
 }

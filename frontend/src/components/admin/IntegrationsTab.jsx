@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, getApiOrigin } from '../../api/client.js';
 import { formatBRL, formatDateTime } from '../../utils/format.js';
 import { CheckIcon, CopyIcon, LinkIcon, RefreshIcon } from '../Icons.jsx';
+import { ResponsiveDataView } from '../ui';
 
 const RECEIVE_MODE_OPTIONS = [
   { value: 'HYBRID', label: 'Híbrido (Webhook + Polling)' },
@@ -454,100 +455,112 @@ export function IntegrationsTab({ menuItems = [], onReloadOrders, showToast }) {
         <h3 style={{ fontSize: '1.35rem', marginBottom: 12 }}>
           Fila de sincronização de catálogo (Outbox)
         </h3>
-        {syncQueue.length === 0 ? (
-          <p className="muted">
-            Nenhuma alteração de disponibilidade enfileirada ainda. Quando um produto atingir o buffer de segurança ou for reabastecido, a transição aparecerá aqui.
-          </p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Data</th>
-                  <th>Canal</th>
-                  <th>Produto</th>
-                  <th>Ação</th>
-                  <th>Motivo</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {syncQueue.map((q) => (
-                  <tr key={q.id}>
-                    <td>{formatDateTime(q.created_at)}</td>
-                    <td>{q.display_name || q.provider}</td>
-                    <td>{q.menu_item_name || q.payload_json?.menuItemName || '—'}</td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          q.action === 'PAUSE' ? 'badge-amber' : 'badge-green'
-                        }`}
-                      >
-                        {q.action === 'PAUSE' ? 'Pausar canal' : 'Reativar canal'}
-                      </span>
-                    </td>
-                    <td className="muted">{q.payload_json?.reason || '—'}</td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          q.status === 'DONE'
-                            ? 'badge-green'
-                            : q.status === 'FAILED'
-                            ? 'badge-red'
-                            : 'badge-blue'
-                        }`}
-                      >
-                        {q.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <ResponsiveDataView
+          items={syncQueue}
+          keyExtractor={(q) => q.id}
+          emptyTitle="Nenhuma alteração enfileirada ainda"
+          emptyDescription="Quando um produto atingir o buffer de segurança ou for reabastecido, a transição aparecerá aqui."
+          columns={[
+            {
+              key: 'product',
+              header: 'Produto',
+              isTitle: true,
+              cell: (q) => q.menu_item_name || q.payload_json?.menuItemName || '—',
+            },
+            {
+              key: 'created_at',
+              header: 'Data',
+              cell: (q) => formatDateTime(q.created_at),
+            },
+            {
+              key: 'channel',
+              header: 'Canal',
+              cell: (q) => q.display_name || q.provider,
+            },
+            {
+              key: 'action',
+              header: 'Ação',
+              cell: (q) => (
+                <span className={`badge ${q.action === 'PAUSE' ? 'badge-amber' : 'badge-green'}`}>
+                  {q.action === 'PAUSE' ? 'Pausar canal' : 'Reativar canal'}
+                </span>
+              ),
+            },
+            {
+              key: 'reason',
+              header: 'Motivo',
+              cell: (q) => <span className="muted">{q.payload_json?.reason || '—'}</span>,
+            },
+            {
+              key: 'status',
+              header: 'Status',
+              cell: (q) => (
+                <span
+                  className={`badge ${
+                    q.status === 'DONE'
+                      ? 'badge-green'
+                      : q.status === 'FAILED'
+                      ? 'badge-red'
+                      : 'badge-blue'
+                  }`}
+                >
+                  {q.status}
+                </span>
+              ),
+            },
+          ]}
+        />
       </div>
 
       <div className="card">
         <h3 style={{ fontSize: '1.35rem', marginBottom: 12 }}>
           Eventos recentes recebidos (Webhook / Polling)
         </h3>
-        {recentEvents.length === 0 ? (
-          <p className="muted">Nenhum evento externo registrado até o momento.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Recebido em</th>
-                  <th>Canal</th>
-                  <th>Modo</th>
-                  <th>Evento</th>
-                  <th>Pedido externo</th>
-                  <th>Processamento</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentEvents.map((ev) => (
-                  <tr key={ev.id}>
-                    <td>{formatDateTime(ev.created_at)}</td>
-                    <td>{ev.provider}</td>
-                    <td>
-                      <span className="badge badge-neutral">{ev.source_mode}</span>
-                    </td>
-                    <td>{ev.event_type}</td>
-                    <td className="muted">{ev.external_order_id || ev.external_event_id}</td>
-                    <td>
-                      <span className={`badge ${ev.processed_at ? 'badge-green' : 'badge-amber'}`}>
-                        {ev.processed_at ? 'Processado' : 'Pendente'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <ResponsiveDataView
+          items={recentEvents}
+          keyExtractor={(ev) => ev.id}
+          emptyTitle="Nenhum evento externo registrado"
+          emptyDescription="Eventos recebidos via Webhook ou Polling aparecerão aqui para rastreabilidade."
+          columns={[
+            {
+              key: 'event',
+              header: 'Evento',
+              isTitle: true,
+              cell: (ev) => (
+                <div>
+                  <strong>{ev.event_type}</strong>
+                  <div className="muted">{ev.provider}</div>
+                </div>
+              ),
+            },
+            {
+              key: 'created_at',
+              header: 'Recebido em',
+              cell: (ev) => formatDateTime(ev.created_at),
+            },
+            {
+              key: 'mode',
+              header: 'Modo',
+              cell: (ev) => <span className="badge badge-neutral">{ev.source_mode}</span>,
+            },
+            {
+              key: 'external_id',
+              header: 'Pedido externo',
+              cell: (ev) => (
+                <span className="muted tabular">{ev.external_order_id || ev.external_event_id}</span>
+              ),
+            },
+            {
+              key: 'processed',
+              header: 'Processamento',
+              cell: (ev) => (
+                <span className={`badge ${ev.processed_at ? 'badge-green' : 'badge-amber'}`}>
+                  {ev.processed_at ? 'Processado' : 'Pendente'}
+                </span>
+              ),
+            },
+          ]}
+        />
       </div>
     </div>
   );

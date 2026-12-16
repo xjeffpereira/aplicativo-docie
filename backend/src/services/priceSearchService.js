@@ -513,9 +513,12 @@ export async function checkAndSaveStockItemPrice(
   options = {},
   fetcher = globalThis.fetch
 ) {
-  const { applyToCost = false, prompt, marketplaces } = options;
+  const { applyToCost = false, prompt, marketplaces, tenantId = 1 } = options;
 
-  const { rows } = await db.query(`SELECT * FROM stock_items WHERE id = $1`, [stockItemId]);
+  const { rows } = await db.query(
+    `SELECT * FROM stock_items WHERE id = $1 AND tenant_id = $2`,
+    [stockItemId, tenantId]
+  );
   if (rows.length === 0) {
     throw new Error('Produto de estoque não encontrado.');
   }
@@ -532,8 +535,8 @@ export async function checkAndSaveStockItemPrice(
     const { rows: quoteRows } = await db.query(
       `INSERT INTO stock_price_quotes (
         stock_item_id, provider, query_used, found_title, found_price,
-        original_price, is_promotion, discount_pct, source_url, applied_to_cost
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        original_price, is_promotion, discount_pct, source_url, applied_to_cost, tenant_id
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       RETURNING *`,
       [
         stockItem.id,
@@ -546,6 +549,7 @@ export async function checkAndSaveStockItemPrice(
         mq.discountPct,
         mq.sourceUrl,
         Boolean(applyToCost && isBest),
+        tenantId,
       ]
     );
     if (isBest || !mainSavedQuote) {
@@ -569,7 +573,7 @@ export async function checkAndSaveStockItemPrice(
          unit_cost = $8,
          reference_cost = COALESCE(reference_cost, $9),
          updated_at = NOW()
-     WHERE id = $10
+     WHERE id = $10 AND tenant_id = $11
      RETURNING *`,
     [
       quote.foundPrice,
@@ -582,6 +586,7 @@ export async function checkAndSaveStockItemPrice(
       newUnitCost,
       previousCost > 0 ? previousCost : quote.foundPrice,
       stockItem.id,
+      tenantId,
     ]
   );
 
@@ -595,6 +600,7 @@ export async function checkAndSaveStockItemPrice(
       {
         isPromotion: quote.isPromotion,
         stockItemName: stockItem.name,
+        tenantId,
       }
     );
   } else if (quote.isPromotion && !applyToCost) {
@@ -606,6 +612,7 @@ export async function checkAndSaveStockItemPrice(
       {
         isPromotion: true,
         stockItemName: `${stockItem.name} (${quote.provider})`,
+        tenantId,
       }
     );
   }
@@ -622,17 +629,25 @@ export async function checkAndSaveStockItemPrice(
  * Run batch network checks for all stock items with auto_search_enabled = true.
  */
 export async function runBatchNetworkPriceCheck(db, options = {}, fetcher = globalThis.fetch) {
+  const hasTenantFilter = Number.isInteger(Number(options.tenantId)) && Number(options.tenantId) > 0;
   const { rows: items } = await db.query(
     `SELECT * FROM stock_items
      WHERE auto_search_enabled = TRUE
        AND (COALESCE(network_search_query, '') <> '' OR COALESCE(network_source_url, '') <> '')
-     ORDER BY id`
+       ${hasTenantFilter ? 'AND tenant_id = $1' : ''}
+     ORDER BY id`,
+    hasTenantFilter ? [Number(options.tenantId)] : []
   );
 
   const results = [];
   for (const item of items) {
     try {
-      const res = await checkAndSaveStockItemPrice(db, item.id, options, fetcher);
+      const res = await checkAndSaveStockItemPrice(
+        db,
+        item.id,
+        { ...options, tenantId: item.tenant_id ?? options.tenantId ?? 1 },
+        fetcher
+      );
       results.push({
         stockItemId: item.id,
         name: item.name,

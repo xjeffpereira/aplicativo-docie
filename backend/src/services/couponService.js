@@ -1,15 +1,17 @@
+import { applyPercentDecimal, roundMoney } from '../utils/decimal.js';
+
 /**
  * Validate a coupon code against a subtotal and calculate discount amount.
  */
-export async function validateAndCalculateCoupon(db, rawCode, subtotal) {
+export async function validateAndCalculateCoupon(db, rawCode, subtotal, tenantId = 1) {
   const code = (rawCode || '').trim().toUpperCase();
   if (!code) {
     return { valid: false, error: 'Informe um código de cupom.' };
   }
 
   const { rows } = await db.query(
-    `SELECT * FROM coupons WHERE UPPER(code) = $1 LIMIT 1`,
-    [code]
+    `SELECT * FROM coupons WHERE UPPER(code) = $1 AND tenant_id = $2 LIMIT 1`,
+    [code, tenantId]
   );
 
   if (rows.length === 0) {
@@ -40,12 +42,12 @@ export async function validateAndCalculateCoupon(db, rawCode, subtotal) {
 
   let discountAmount = 0;
   if (coupon.discount_type === 'PERCENT') {
-    discountAmount = subtotal * (Number(coupon.discount_value) / 100);
+    discountAmount = applyPercentDecimal(subtotal, coupon.discount_value);
     if (coupon.max_discount_value !== null && Number(coupon.max_discount_value) > 0) {
-      discountAmount = Math.min(discountAmount, Number(coupon.max_discount_value));
+      discountAmount = Math.min(discountAmount, roundCurrency(coupon.max_discount_value));
     }
   } else {
-    discountAmount = Number(coupon.discount_value);
+    discountAmount = roundCurrency(coupon.discount_value);
   }
 
   discountAmount = Math.min(roundCurrency(discountAmount), roundCurrency(subtotal));
@@ -58,5 +60,5 @@ export async function validateAndCalculateCoupon(db, rawCode, subtotal) {
 }
 
 export function roundCurrency(value) {
-  return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+  return roundMoney(value);
 }
