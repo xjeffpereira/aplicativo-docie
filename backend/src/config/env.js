@@ -41,15 +41,24 @@ if (rootDir) {
   loadEnvFile(path.join(rootDir, 'backend', '.env'));
 }
 
+function required(name, devDefault) {
+  const value = process.env[name];
+  if (value) return value;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(`Variável de ambiente ${name} é obrigatória em produção.`);
+  }
+  return devDefault;
+}
+
 export const env = {
   get port() {
     return Number(process.env.PORT || 3001);
   },
   get databaseUrl() {
-    return process.env.DATABASE_URL || 'postgresql://docie:docie123@localhost:5432/docie_db';
+    return required('DATABASE_URL', 'postgresql://docie:docie123@localhost:5432/docie_db');
   },
   get jwtSecret() {
-    return process.env.JWT_SECRET || 'docie-dev-secret-change-me';
+    return required('JWT_SECRET', 'docie-dev-secret-change-me');
   },
   get corsOrigin() {
     return process.env.CORS_ORIGIN || 'http://localhost:5173';
@@ -58,7 +67,7 @@ export const env = {
     return process.env.ADMIN_EMAIL || 'admin@docie.com.br';
   },
   get adminPassword() {
-    return process.env.ADMIN_PASSWORD || 'admin123';
+    return required('ADMIN_PASSWORD', 'admin123');
   },
   get autoPriceCheckMinutes() {
     return Number(process.env.AUTO_PRICE_CHECK_MINUTES || 0);
