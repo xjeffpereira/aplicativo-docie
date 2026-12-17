@@ -1927,6 +1927,7 @@ th {
   .topbar-inner {
     padding: 10px 14px;
     gap: 8px;
+    flex-wrap: wrap;
   }
 
   .brand {
@@ -1951,6 +1952,9 @@ th {
 
   .nav-switch {
     gap: 6px;
+    flex-wrap: wrap;
+    max-width: 100%;
+    margin-left: auto;
   }
 
   .nav-pill {
@@ -2108,6 +2112,132 @@ th {
 
 @media (max-width: 380px) {
   .kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Reports & Observability */
+.reports-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.reports-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.reports-dates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.reports-date-field {
+  min-width: 140px;
+}
+
+.reports-export-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.reports-split-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.reports-bars-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reports-bar-row {
+  display: grid;
+  grid-template-columns: 88px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.84rem;
+}
+
+.reports-bar-day {
+  color: var(--ink-muted);
+}
+
+.reports-bar-track {
+  height: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.reports-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.reports-bar-val {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.reports-breakdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reports-breakdown-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.88rem;
+}
+
+.reports-movements-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.reports-alerts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.reports-alert-item {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+@media (max-width: 640px) {
+  .reports-bar-row {
+    grid-template-columns: 78px 1fr auto;
+    font-size: 0.78rem;
+    gap: 8px;
+  }
+
+  .reports-split-grid {
     grid-template-columns: 1fr;
   }
 }

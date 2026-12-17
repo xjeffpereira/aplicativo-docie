@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, resolveAssetUrl } from '../api/client.js';
 import {
+  BarChartIcon,
   CakeIcon,
   LinkIcon,
   MapPinIcon,
@@ -18,6 +19,7 @@ import { IntegrationsTab } from '../components/admin/IntegrationsTab.jsx';
 import { MenuTab } from '../components/admin/MenuTab.jsx';
 import { OrdersTab } from '../components/admin/OrdersTab.jsx';
 import { PixSettingsTab } from '../components/admin/PixSettingsTab.jsx';
+import { ReportsTab } from '../components/admin/ReportsTab.jsx';
 import { ServiceAreasTab } from '../components/admin/ServiceAreasTab.jsx';
 import { StockTab } from '../components/admin/StockTab.jsx';
 import { StoreProfileTab } from '../components/admin/StoreProfileTab.jsx';
@@ -136,6 +138,7 @@ export function AdminPage({
   const pendingOrders = dashboard?.revenue?.pending_orders_count ?? 0;
   const lowStockCount = dashboard?.lowStockCount ?? 0;
   const pendingSuggestions = dashboard?.pendingSuggestionsCount ?? 0;
+  const webhookAlertsCount = dashboard?.webhookAlertsCount ?? 0;
 
   const navItems = useMemo(() => {
     const items = [
@@ -182,6 +185,13 @@ export function AdminPage({
         alert: false,
       },
       {
+        id: 'reports',
+        Icon: BarChartIcon,
+        label: 'Relatórios',
+        count: webhookAlertsCount > 0 ? `${webhookAlertsCount} alerta(s)` : 'CSV',
+        alert: webhookAlertsCount > 0,
+      },
+      {
         id: 'pix',
         Icon: QrCodeIcon,
         label: 'Chave PIX',
@@ -216,6 +226,7 @@ export function AdminPage({
     pendingSuggestions,
     areas.length,
     coupons.length,
+    webhookAlertsCount,
   ]);
 
   useEffect(() => {
@@ -442,6 +453,12 @@ export function AdminPage({
               </div>
             </div>
             <div className="kpi-card">
+              <div className="kpi-label">Ticket médio</div>
+              <div className="kpi-value" style={{ color: 'var(--blue)' }}>
+                {formatBRL(dashboard.averageTicket ?? 0)}
+              </div>
+            </div>
+            <div className="kpi-card">
               <div className="kpi-label">Aguardando aceite</div>
               <div
                 className="kpi-value"
@@ -519,6 +536,9 @@ export function AdminPage({
             )}
             {tab === 'coupons' && (
               <CouponsTab coupons={coupons} onReload={loadAllAdminData} showToast={showToast} />
+            )}
+            {tab === 'reports' && (
+              <ReportsTab canAccessSettings={canAccessSettings} showToast={showToast} />
             )}
             {tab === 'pix' && canAccessSettings && <PixSettingsTab showToast={showToast} />}
             {tab === 'integrations' && canAccessSettings && (

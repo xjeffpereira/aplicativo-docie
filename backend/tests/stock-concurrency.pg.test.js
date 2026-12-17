@@ -43,7 +43,15 @@ test('PostgreSQL integration: stock concurrency, negative guard, history preserv
   skip: !PG_URL ? 'TEST_DATABASE_URL (ou DATABASE_URL local) não definido.' : false,
 }, async (t) => {
   const pool = createPool(PG_URL);
-  await runMigrations(pool);
+  const { rows: tblCheck } = await pool.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'stock_items' AND column_name = 'package_weight'
+     ) AS ok`
+  );
+  if (!tblCheck[0]?.ok) {
+    await runMigrations(pool);
+  }
 
   const uniqueSuffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
   let tenantAId = null;
@@ -350,18 +358,37 @@ test('PostgreSQL integration: stock concurrency, negative guard, history preserv
   assert.equal(linkArchivedMenuRes.status, 400);
 
   // Same SKU can be reused for a new active stock item after archiving the old one
+  // Includes explicit packageWeight / packageWeightUnit persistence & update clearing
   const reuseSkuRes = await fetch(`${baseUrl}/api/v1/admin/stock`, {
     method: 'POST',
     headers: authHeadersA,
     body: JSON.stringify({
       name: 'Chocolate Callebaut Novo Lote',
       sku: `CAL-54-${uniqueSuffix}`,
-      unit: 'kg',
+      unit: 'un',
+      packageWeight: 2.5,
+      packageWeightUnit: 'kg',
       quantity: 5,
       unitCost: 90,
     }),
   });
   assert.equal(reuseSkuRes.status, 201);
+  const reusedStock = (await reuseSkuRes.json()).item;
+  assert.equal(Number(reusedStock.package_weight), 2.5);
+  assert.equal(reusedStock.package_weight_unit, 'kg');
+
+  const updateWeightRes = await fetch(`${baseUrl}/api/v1/admin/stock/${reusedStock.id}`, {
+    method: 'PUT',
+    headers: authHeadersA,
+    body: JSON.stringify({
+      packageWeight: 400,
+      packageWeightUnit: 'g',
+    }),
+  });
+  assert.equal(updateWeightRes.status, 200);
+  const updatedWeightItem = (await updateWeightRes.json()).item;
+  assert.equal(Number(updatedWeightItem.package_weight), 400);
+  assert.equal(updatedWeightItem.package_weight_unit, 'g');
 
   const movHistoryA = await (
     await fetch(`${baseUrl}/api/v1/admin/stock/${createdStock.id}/movements`, { headers: authHeadersA })

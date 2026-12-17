@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client.js';
 import { formatBRL } from '../../utils/format.js';
 import { ConfirmDialog, ResponsiveDataView } from '../ui';
@@ -22,16 +22,68 @@ const FREE_DELIVERY_PRESETS = [
   { label: 'Sem entrega grátis', value: '' },
 ];
 
+const FALLBACK_UF_LIST = ['SP', 'RJ', 'MG', 'PR', 'SC', 'RS', 'BA', 'PE', 'CE', 'DF', 'GO', 'ES'];
+
 export function ServiceAreasTab({ areas, onReload, showToast }) {
   const [form, setForm] = useState(EMPTY_AREA);
   const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
+
+  const [ufOptions, setUfOptions] = useState(FALLBACK_UF_LIST.map((uf) => ({ uf, name: uf })));
+  const [selectedUf, setSelectedUf] = useState('SP');
+  const [municipalities, setMunicipalities] = useState([]);
+  const [loadingCities, setLoadingCities] = useState(false);
 
   const [globalFreeMin, setGlobalFreeMin] = useState('80');
   const [onlyActiveAreas, setOnlyActiveAreas] = useState(true);
   const [applyingGlobal, setApplyingGlobal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const statesLoadedRef = useRef(false);
+  const citiesCacheRef = useRef(new Map());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  async function ensureStatesLoaded() {
+    if (statesLoadedRef.current) return;
+    statesLoadedRef.current = true;
+    try {
+      const res = await api.getLocationStates();
+      if (mountedRef.current && Array.isArray(res?.states) && res.states.length > 0) {
+        setUfOptions(res.states);
+      }
+    } catch {
+      statesLoadedRef.current = false;
+    }
+  }
+
+  async function loadCitiesForUf(uf) {
+    const cleanUf = String(uf || 'SP').toUpperCase();
+    if (citiesCacheRef.current.has(cleanUf)) {
+      setMunicipalities(citiesCacheRef.current.get(cleanUf));
+      return;
+    }
+    try {
+      setLoadingCities(true);
+      const res = await api.getMunicipalitiesByUf(cleanUf);
+      if (!mountedRef.current) return;
+      const list = Array.isArray(res?.municipalities) ? res.municipalities : [];
+      if (list.length > 0) {
+        citiesCacheRef.current.set(cleanUf, list);
+      }
+      setMunicipalities(list);
+    } catch {
+      if (mountedRef.current) setMunicipalities([]);
+    } finally {
+      if (mountedRef.current) setLoadingCities(false);
+    }
+  }
 
   function startEdit(area) {
     setEditingId(area.id);
@@ -215,12 +267,43 @@ export function ServiceAreasTab({ areas, onReload, showToast }) {
             />
           </div>
           <div className="field">
-            <label>Cidade</label>
-            <input
-              className="input"
-              value={form.city}
-              onChange={(e) => setForm({ ...form, city: e.target.value })}
-            />
+            <label>Cidade (IBGE {selectedUf})</label>
+            <div className="flex-gap">
+              <select
+                aria-label="UF para sugestões IBGE"
+                className="input"
+                style={{ width: 92 }}
+                value={selectedUf}
+                onFocus={ensureStatesLoaded}
+                onChange={(e) => {
+                  const nextUf = e.target.value;
+                  setSelectedUf(nextUf);
+                  loadCitiesForUf(nextUf);
+                }}
+              >
+                {ufOptions.map((st) => (
+                  <option key={st.uf} value={st.uf}>
+                    {st.uf}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="input"
+                list="ibge-cities-list"
+                value={form.city}
+                onFocus={() => {
+                  ensureStatesLoaded();
+                  loadCitiesForUf(selectedUf);
+                }}
+                onChange={(e) => setForm({ ...form, city: e.target.value })}
+                placeholder={loadingCities ? 'Carregando municípios...' : 'Digite ou selecione a cidade'}
+              />
+            </div>
+            <datalist id="ibge-cities-list">
+              {municipalities.map((m) => (
+                <option key={m.id || m.name} value={m.name} />
+              ))}
+            </datalist>
           </div>
           <div className="field">
             <label>Taxa de entrega (R$) *</label>

@@ -278,6 +278,35 @@ export function MenuIcon(props) {
   );
 }
 
+export function BarChartIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="M3 3v18h18" />
+      <path d="M8 17v-5" />
+      <path d="M13 17V8" />
+      <path d="M18 17v-8" />
+    </Svg>
+  );
+}
+
+export function DownloadIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 3v12" />
+      <path d="m7 11 5 5 5-5" />
+      <path d="M4 20h16" />
+    </Svg>
+  );
+}
+
+export function ActivityIcon(props) {
+  return (
+    <Svg {...props}>
+      <path d="M3 12h4l3-7 4 14 3-7h4" />
+    </Svg>
+  );
+}
+
 export function PatisserieMark({ size = 28, className = '' }) {
   return (
     <svg

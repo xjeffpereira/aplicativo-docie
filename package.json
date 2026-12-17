@@ -7,6 +7,8 @@
   "scripts": {
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
+    "db:backup": "bash scripts/backup-db.sh",
+    "db:restore": "bash scripts/restore-db.sh",
     "migrate": "pnpm --filter ./backend migrate",
     "seed": "pnpm --filter ./backend seed",
     "dev:backend": "pnpm --filter ./backend dev",

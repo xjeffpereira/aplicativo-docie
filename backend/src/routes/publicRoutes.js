@@ -21,6 +21,13 @@ import {
 } from '../services/catalogService.js';
 import { validateAndCalculateCoupon } from '../services/couponService.js';
 import { createOrder, quoteOrder } from '../services/orderService.js';
+import { dispatchOrderLifecycleEmail } from '../services/integrations/emailProvider.js';
+import { BRAZIL_STATES, listMunicipalitiesByUf } from '../services/integrations/ibgeLocationProvider.js';
+import { lookupCep } from '../services/integrations/postalCodeProvider.js';
+import {
+  createPaymentSession,
+  getPublicPaymentConfig,
+} from '../services/payments/paymentService.js';
 import { generatePixCharge, getStorePixSettings } from '../services/pixService.js';
 import { getPublicStoreProfile } from '../services/storeProfileService.js';
 import { resolvePublicTenantId, resolveUserTenantMembership } from '../services/tenantService.js';
@@ -30,6 +37,7 @@ const passthrough = (_req, _res, next) => next();
 export function createPublicRouter(db, options = {}) {
   const router = Router();
   const config = options.config || {};
+  const fetcher = options.fetcher || globalThis.fetch;
   const revocationStore = options.revocationStore;
   const rateLimiters = options.rateLimiters || {};
   const getJwtSecret = () => config.jwtSecret;
@@ -39,14 +47,50 @@ export function createPublicRouter(db, options = {}) {
     allowedOrigins: options.allowedOrigins,
   });
 
-  // Healthcheck (nunca expõe err.message interno)
-  router.get('/health', async (_req, res) => {
+  async function handleLegacyHealthCheck(_req, res) {
     try {
       await db.query('SELECT 1');
       res.json({ ok: true, database: 'connected' });
     } catch {
       res.status(503).json({ ok: false, database: 'unavailable' });
     }
+  }
+
+  async function handleReadinessCheck(_req, res) {
+    const startNs = process.hrtime.bigint();
+    try {
+      await db.query('SELECT 1');
+      const dbLatencyMs =
+        Math.round((Number(process.hrtime.bigint() - startNs) / 1e6) * 100) / 100;
+      res.json({
+        ok: true,
+        status: 'ok',
+        database: 'connected',
+        dbLatencyMs,
+        uptimeSeconds: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString(),
+      });
+    } catch {
+      res.status(503).json({
+        ok: false,
+        status: 'degraded',
+        database: 'unavailable',
+        uptimeSeconds: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
+
+  // Healthcheck (nunca expõe err.message interno)
+  router.get('/health', handleLegacyHealthCheck);
+  router.get('/health/ready', handleReadinessCheck);
+  router.get('/health/live', (_req, res) => {
+    res.json({
+      ok: true,
+      status: 'alive',
+      uptimeSeconds: Math.floor(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   // Admin / Staff Login
@@ -322,6 +366,13 @@ export function createPublicRouter(db, options = {}) {
           res.setHeader('X-Idempotent-Replay', 'true');
           return res.status(200).json({ order, idempotentReplay: true });
         }
+        if (order.customer_email) {
+          await dispatchOrderLifecycleEmail(
+            db,
+            { eventType: 'ORDER_CREATED', order, tenantId },
+            { config, fetcher }
+          );
+        }
         return res.status(201).json({ order, idempotentReplay: false });
       } catch (err) {
         next(err);
@@ -373,6 +424,33 @@ export function createPublicRouter(db, options = {}) {
            ORDER BY created_at ASC, id ASC`,
           [row.id, tenantId]
         );
+
+        const { rows: latestPayRows } = await db.query(
+          `SELECT id, provider, status, sandbox_mode, checkout_url, expires_at, paid_at, created_at
+           FROM payments
+           WHERE order_id = $1 AND tenant_id = $2
+           ORDER BY created_at DESC, id DESC
+           LIMIT 1`,
+          [row.id, tenantId]
+        );
+        const rawLatestPay = latestPayRows[0] || null;
+        const payExpired =
+          rawLatestPay?.expires_at && new Date(rawLatestPay.expires_at).getTime() <= Date.now();
+        const latestPayment = rawLatestPay
+          ? {
+              id: rawLatestPay.id,
+              provider: rawLatestPay.provider,
+              status: rawLatestPay.status,
+              sandboxMode: Boolean(rawLatestPay.sandbox_mode),
+              checkoutUrl:
+                rawLatestPay.status === 'AGUARDANDO_PAGAMENTO' && !payExpired
+                  ? rawLatestPay.checkout_url || null
+                  : null,
+              expiresAt: rawLatestPay.expires_at || null,
+              paidAt: rawLatestPay.paid_at || null,
+              createdAt: rawLatestPay.created_at,
+            }
+          : null;
 
         let pix = null;
         if (row.status === 'PENDENTE' && row.payment_method === 'PIX' && row.pix_payload) {
@@ -431,9 +509,86 @@ export function createPublicRouter(db, options = {}) {
               line_total: it.line_total,
             })),
             statusHistory,
+            latestPayment,
             pix,
           },
         });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // On-demand postal code lookup (ViaCEP + cache + tenant service area match)
+  router.get('/lookup/cep/:cep', rateLimiters.cepLookup || passthrough, async (req, res, next) => {
+    try {
+      const tenantId = await resolvePublicTenantId(db, req, config);
+      const result = await lookupCep(db, req.params.cep, { tenantId, config, fetcher });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Static Brazilian states list & cached IBGE municipalities lookup
+  router.get('/locations/states', (_req, res) => {
+    res.json({ states: BRAZIL_STATES });
+  });
+
+  router.get(
+    '/locations/states/:uf/municipalities',
+    rateLimiters.locations || passthrough,
+    async (req, res, next) => {
+      try {
+        const tenantId = await resolvePublicTenantId(db, req, config);
+        const result = await listMunicipalitiesByUf(db, req.params.uf, {
+          tenantId,
+          config,
+          fetcher,
+        });
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // Public payment gateway availability (no secrets or fees exposed)
+  router.get('/payment-config', async (req, res, next) => {
+    try {
+      const tenantId = await resolvePublicTenantId(db, req, config);
+      const paymentConfig = await getPublicPaymentConfig(db, tenantId, config);
+      res.json({ paymentConfig });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Create Checkout Pro payment session for a customer order
+  router.post(
+    '/orders/:orderCode/payment-session',
+    rateLimiters.payments || passthrough,
+    validateTrackOrderCode,
+    async (req, res, next) => {
+      try {
+        const tenantId = await resolvePublicTenantId(db, req, config);
+        const orderCode = String(req.params.orderCode || '').trim().toUpperCase();
+        const idempotencyKey = req.get('idempotency-key') || req.body?.idempotencyKey || null;
+        const result = await createPaymentSession(
+          db,
+          {
+            orderCode,
+            provider: req.body?.provider || config.paymentProvider || 'MERCADO_PAGO',
+            idempotencyKey,
+          },
+          tenantId,
+          { config, fetcher, publicView: true }
+        );
+        if (result.idempotentReplay) {
+          res.setHeader('X-Idempotent-Replay', 'true');
+          return res.status(200).json(result);
+        }
+        return res.status(201).json(result);
       } catch (err) {
         next(err);
       }

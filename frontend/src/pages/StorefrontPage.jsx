@@ -88,6 +88,12 @@ export function StorefrontPage({
 
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [customerEmail, setCustomerEmail] = useState('');
+  const [addressZip, setAddressZip] = useState('');
+  const [lookingUpCep, setLookingUpCep] = useState(false);
+  const [cepHint, setCepHint] = useState(null);
+  const lastCepQueriedRef = useRef('');
+  const cepReqSeqRef = useRef(0);
   const [addressStreet, setAddressStreet] = useState('');
   const [addressNumber, setAddressNumber] = useState('');
   const [addressComplement, setAddressComplement] = useState('');
@@ -96,7 +102,10 @@ export function StorefrontPage({
   const [submitting, setSubmitting] = useState(false);
   const [createdOrder, setCreatedOrder] = useState(null);
   const [pixCheckoutModalOrder, setPixCheckoutModalOrder] = useState(null);
+  const [paymentConfig, setPaymentConfig] = useState(null);
+  const [creatingCheckoutSession, setCreatingCheckoutSession] = useState(false);
   const idempotencyDraftRef = useRef({ signature: '', key: generateClientIdempotencyKey() });
+  const checkoutSessionKeyRef = useRef({ orderCode: '', key: '' });
 
   const chipsRef = useRef(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -156,12 +165,14 @@ export function StorefrontPage({
     try {
       setLoading(true);
       setLoadError('');
-      const [menuRes, areasRes] = await Promise.all([
+      const [menuRes, areasRes, payCfgRes] = await Promise.all([
         api.getPublicMenu(),
         api.getPublicServiceAreas(),
+        api.getPublicPaymentConfig().catch(() => ({ paymentConfig: null })),
       ]);
       if (!mountedRef.current) return;
       setMenuItems(menuRes.items || []);
+      setPaymentConfig(payCfgRes?.paymentConfig || null);
       const areaList = areasRes.areas || [];
       setAreas(areaList);
       if (areaList.length > 0) {
@@ -447,8 +458,10 @@ export function StorefrontPage({
     const orderPayload = {
       customerName,
       customerPhone,
+      customerEmail: customerEmail.trim() || undefined,
       fulfillmentType,
       serviceAreaId: fulfillmentType === 'DELIVERY' ? Number(selectedAreaId) : null,
+      addressZip: fulfillmentType === 'DELIVERY' && addressZip.trim() ? addressZip.trim() : undefined,
       addressStreet: fulfillmentType === 'DELIVERY' ? addressStreet : undefined,
       addressNumber: fulfillmentType === 'DELIVERY' ? addressNumber : undefined,
       addressComplement: fulfillmentType === 'DELIVERY' ? addressComplement : undefined,
@@ -477,6 +490,10 @@ export function StorefrontPage({
         idempotencyKey: idempotencyDraftRef.current.key,
       });
       idempotencyDraftRef.current = { signature: '', key: generateClientIdempotencyKey() };
+      checkoutSessionKeyRef.current = {
+        orderCode: order.order_code,
+        key: generateClientIdempotencyKey(),
+      };
       setCreatedOrder(order);
       if (order.pix) {
         setPixCheckoutModalOrder(order);
@@ -484,6 +501,10 @@ export function StorefrontPage({
       setCart([]);
       setAppliedCouponCode('');
       setCouponInput('');
+      setCustomerEmail('');
+      setAddressZip('');
+      setCepHint(null);
+      lastCepQueriedRef.current = '';
       setNotes('');
       setMobileCartOpen(false);
       showToast(`Pedido ${order.order_code} recebido! Aguardando confirmação da loja.`, 'success');
@@ -492,6 +513,83 @@ export function StorefrontPage({
       showToast(err.message, 'error');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  function formatZipInput(raw) {
+    const digits = String(raw || '').replace(/\D/g, '').slice(0, 8);
+    if (digits.length > 5) {
+      return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+    }
+    return digits;
+  }
+
+  async function handleLookupCep(rawValue, { force = false } = {}) {
+    const digits = String(rawValue || addressZip || '').replace(/\D/g, '').slice(0, 8);
+    if (digits.length !== 8) {
+      if (force) {
+        setCepHint({
+          tone: 'error',
+          text: 'Informe os 8 dígitos do CEP ou preencha o endereço manualmente.',
+        });
+      }
+      return;
+    }
+    if (!force && lastCepQueriedRef.current === digits) {
+      return;
+    }
+    lastCepQueriedRef.current = digits;
+    const reqSeq = ++cepReqSeqRef.current;
+
+    try {
+      setLookingUpCep(true);
+      setCepHint(null);
+      const res = await api.lookupCep(digits);
+      if (!mountedRef.current || cepReqSeqRef.current !== reqSeq) return;
+      if (res.unavailable || !res.found) {
+        if (res.unavailable) {
+          lastCepQueriedRef.current = '';
+        }
+        setCepHint({
+          tone: 'info',
+          text:
+            res.message ||
+            'CEP não encontrado automaticamente. Você pode preencher o endereço manualmente.',
+        });
+        return;
+      }
+
+      if (res.street) {
+        setAddressStreet(res.street);
+      }
+      if (res.complement) {
+        setAddressComplement((prev) => prev || res.complement);
+      }
+      if (res.matchedServiceAreaId) {
+        setSelectedAreaId(String(res.matchedServiceAreaId));
+        setCepHint({
+          tone: 'success',
+          text: `${res.neighborhood || 'Bairro'} identificado (${res.city}/${res.state}) — bairro atendido selecionado automaticamente.`,
+        });
+      } else {
+        setCepHint({
+          tone: 'info',
+          text: res.outsideServiceArea
+            ? `${res.neighborhood || 'Endereço'} (${res.city}/${res.state}) não correspondeu automaticamente a um bairro cadastrado; confirme o bairro de entrega acima.`
+            : `Endereço localizado (${res.city}/${res.state}).`,
+        });
+      }
+    } catch (err) {
+      if (!mountedRef.current || cepReqSeqRef.current !== reqSeq) return;
+      lastCepQueriedRef.current = '';
+      setCepHint({
+        tone: 'info',
+        text: err.message || 'Não foi possível consultar o CEP. Preencha manualmente.',
+      });
+    } finally {
+      if (mountedRef.current && cepReqSeqRef.current === reqSeq) {
+        setLookingUpCep(false);
+      }
     }
   }
 
@@ -615,11 +713,55 @@ export function StorefrontPage({
                 </span>
               </div>
             </div>
-            <div className="flex-gap">
+            <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+              {paymentConfig?.enabled &&
+                (createdOrder.payment_method === 'PIX' || createdOrder.payment_method === 'CARTAO') && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={creatingCheckoutSession}
+                    onClick={async () => {
+                      try {
+                        setCreatingCheckoutSession(true);
+                        if (
+                          checkoutSessionKeyRef.current.orderCode !== createdOrder.order_code ||
+                          !checkoutSessionKeyRef.current.key
+                        ) {
+                          checkoutSessionKeyRef.current = {
+                            orderCode: createdOrder.order_code,
+                            key: generateClientIdempotencyKey(),
+                          };
+                        }
+                        const res = await api.createPublicPaymentSession(
+                          createdOrder.order_code,
+                          {},
+                          { idempotencyKey: checkoutSessionKeyRef.current.key }
+                        );
+                        if (res?.payment?.checkoutUrl) {
+                          window.location.assign(res.payment.checkoutUrl);
+                        } else {
+                          showToast('Sessão iniciada sem URL de retorno.', 'warning');
+                        }
+                      } catch (err) {
+                        checkoutSessionKeyRef.current = {
+                          orderCode: createdOrder.order_code,
+                          key: generateClientIdempotencyKey(),
+                        };
+                        showToast(err.message, 'error');
+                      } finally {
+                        setCreatingCheckoutSession(false);
+                      }
+                    }}
+                  >
+                    {creatingCheckoutSession
+                      ? 'Redirecionando...'
+                      : 'Pagar online via Mercado Pago'}
+                  </button>
+                )}
               {onOpenTrack && (
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className={paymentConfig?.enabled ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm'}
                   onClick={() => onOpenTrack(createdOrder.order_code)}
                 >
                   Acompanhar pedido
@@ -1142,8 +1284,61 @@ export function StorefrontPage({
                     placeholder="(11) 99999-9999"
                   />
                 </div>
+                <div className="field">
+                  <label>E-mail (opcional — atualizações do pedido)</label>
+                  <input
+                    type="email"
+                    className="input"
+                    maxLength={160}
+                    value={customerEmail}
+                    onChange={(e) => setCustomerEmail(e.target.value)}
+                    placeholder="voce@exemplo.com.br"
+                  />
+                </div>
                 {fulfillmentType === 'DELIVERY' && (
                   <>
+                    <div className="field">
+                      <label>CEP (opcional — autopreenchimento)</label>
+                      <div className="flex-gap">
+                        <input
+                          className="input"
+                          inputMode="numeric"
+                          maxLength={9}
+                          value={addressZip}
+                          onChange={(e) => {
+                            const formatted = formatZipInput(e.target.value);
+                            setAddressZip(formatted);
+                            if (formatted.replace(/\D/g, '').length === 8) {
+                              handleLookupCep(formatted);
+                            }
+                          }}
+                          placeholder="00000-000"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={lookingUpCep || addressZip.replace(/\D/g, '').length !== 8}
+                          onClick={() => handleLookupCep(addressZip, { force: true })}
+                        >
+                          {lookingUpCep ? 'Buscando...' : 'Buscar CEP'}
+                        </button>
+                      </div>
+                      {cepHint && (
+                        <small
+                          style={{
+                            color:
+                              cepHint.tone === 'success'
+                                ? 'var(--green)'
+                                : cepHint.tone === 'error'
+                                ? 'var(--red, #b91c1c)'
+                                : 'var(--ink-muted)',
+                            fontSize: '0.78rem',
+                          }}
+                        >
+                          {cepHint.text}
+                        </small>
+                      )}
+                    </div>
                     <div className="form-grid">
                       <div className="field">
                         <label>Rua / Avenida *</label>

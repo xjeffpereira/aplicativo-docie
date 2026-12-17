@@ -1,5 +1,3 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Router } from 'express';
@@ -15,6 +13,15 @@ import {
   replaceMenuOptionGroups,
   updateCategory,
 } from '../services/catalogService.js';
+import {
+  countWebhookFailureAlerts,
+  exportReportCsv,
+  getProductsReport,
+  getSalesReport,
+  getStockReport,
+  getWebhookFailureAlerts,
+  resolvePeriodRange,
+} from '../services/reportService.js';
 import { roundCurrency } from '../services/couponService.js';
 import {
   archiveOrDeleteStockItem,
@@ -32,6 +39,13 @@ import {
   updateIntegration,
 } from '../services/channels/channelSyncService.js';
 import {
+  buildOrderEmailContent,
+  dispatchOrderLifecycleEmail,
+  sendTransactionalEmail,
+} from '../services/integrations/emailProvider.js';
+import { uploadImageWithAdapter } from '../services/integrations/imageStorageProvider.js';
+import { getExternalIntegrationMetrics } from '../services/integrations/integrationCore.js';
+import {
   INVENTORY_MODES,
   enqueueAvailabilitySyncForMenuItems,
   recalculateStockImpact,
@@ -45,6 +59,17 @@ import {
   getOrderStatusHistory,
   updateOrderStatus,
 } from '../services/orderService.js';
+import {
+  cancelGatewayPayment,
+  createPaymentSession,
+  formatPaymentSummary,
+  getOrderPayments,
+  getPaymentDetail,
+  getPaymentProviderConfig,
+  refundGatewayPayment,
+  syncPaymentStatus,
+  updatePaymentProviderConfig,
+} from '../services/payments/paymentService.js';
 import { generatePixCharge, getStorePixSettings } from '../services/pixService.js';
 import { getPublicStoreProfile, updateStoreProfile } from '../services/storeProfileService.js';
 import {
@@ -75,14 +100,19 @@ function resolveAdminRouteRoles(method, reqPath) {
       .replace(/\/+/g, '/')
       .replace(/\/$/, '') || '/';
 
-  if (normalizedPath.startsWith('/settings') || normalizedPath.startsWith('/integrations')) {
+  if (
+    normalizedPath.startsWith('/settings') ||
+    normalizedPath.startsWith('/integrations') ||
+    normalizedPath.startsWith('/observability')
+  ) {
     return ROLE_GROUPS.ADMIN_ONLY;
   }
   const isStaffAllowed =
     (method === 'GET' &&
       (normalizedPath === '/dashboard' ||
         normalizedPath === '/orders' ||
-        /^\/orders\/[^/]+(?:\/history)?$/.test(normalizedPath) ||
+        /^\/orders\/[^/]+(?:\/history|\/payments)?$/.test(normalizedPath) ||
+        /^\/payments\/[^/]+$/.test(normalizedPath) ||
         normalizedPath === '/stock' ||
         normalizedPath === '/stock/alerts' ||
         normalizedPath === '/menu' ||
@@ -90,7 +120,9 @@ function resolveAdminRouteRoles(method, reqPath) {
     (method === 'PATCH' &&
       (/^\/orders\/[^/]+\/status$/.test(normalizedPath) ||
         /^\/menu\/[^/]+\/prepared-quantity$/.test(normalizedPath))) ||
-    (method === 'POST' && /^\/orders\/[^/]+\/cancel$/.test(normalizedPath));
+    (method === 'POST' &&
+      (/^\/orders\/[^/]+\/cancel$/.test(normalizedPath) ||
+        /^\/payments\/[^/]+\/sync$/.test(normalizedPath)));
   return isStaffAllowed ? ROLE_GROUPS.STAFF : ROLE_GROUPS.MANAGEMENT;
 }
 
@@ -112,9 +144,12 @@ function parsePositiveIntId(raw, label = 'ID') {
   return num;
 }
 
+const passthrough = (_req, _res, next) => next();
+
 export function createAdminRouter(db, options = {}) {
   const router = Router();
   const config = options.config || {};
+  const rateLimiters = options.rateLimiters || {};
   const fetcher = options.fetcher || globalThis.fetch;
   const disableLocalUploads = Boolean(options.disableLocalUploads);
   const uploadsDir = options.uploadsDir || resolveFallbackUploadsDir();
@@ -129,55 +164,19 @@ export function createAdminRouter(db, options = {}) {
   router.use('/integrations', requireRoles(ROLE_GROUPS.ADMIN_ONLY));
   router.use((req, res, next) => requireRoles(resolveAdminRouteRoles(req.method, req.path))(req, res, next));
 
-  // Image upload for menu items (accepts base64 data URL, saves to /uploads, returns /api/uploads/<file>)
+  // Image upload for menu items (uses ImageStorageProvider: LOCAL_PG default or CLOUDINARY signed + fallback)
   router.post('/uploads/image', async (req, res, next) => {
     try {
-      const { dataUrl } = req.body || {};
-      if (!dataUrl || typeof dataUrl !== 'string') {
-        return res.status(400).json({ error: 'Arquivo de imagem inválido.' });
-      }
+      const result = await uploadImageWithAdapter(db, {
+        dataUrl: req.body?.dataUrl,
+        tenantId: req.tenantId,
+        uploadsDir,
+        disableLocalUploads,
+        config,
+        fetcher,
+      });
 
-      const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
-      if (!match) {
-        return res
-          .status(400)
-          .json({ error: 'Formato não suportado. Use JPG, PNG, WebP ou GIF.' });
-      }
-
-      const mime = match[1];
-      const buffer = Buffer.from(match[2], 'base64');
-      if (buffer.length > 5 * 1024 * 1024) {
-        return res.status(413).json({ error: 'A imagem excede o limite de 5 MB.' });
-      }
-
-      const extMap = {
-        'image/jpeg': 'jpg',
-        'image/jpg': 'jpg',
-        'image/png': 'png',
-        'image/webp': 'webp',
-        'image/gif': 'gif',
-      };
-      const ext = extMap[mime] || 'jpg';
-      const filename = `menu-${crypto.randomBytes(8).toString('hex')}.${ext}`;
-
-      if (!disableLocalUploads) {
-        try {
-          await fs.mkdir(uploadsDir, { recursive: true });
-          await fs.writeFile(path.join(uploadsDir, filename), buffer);
-        } catch {
-          // Ignore read-only/ephemeral disk errors; image is persisted in PostgreSQL below
-        }
-      }
-
-      await db.query(
-        `INSERT INTO uploaded_images (filename, mime_type, data, tenant_id)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (filename) DO UPDATE SET mime_type = EXCLUDED.mime_type, data = EXCLUDED.data
-         WHERE uploaded_images.tenant_id = EXCLUDED.tenant_id`,
-        [filename, mime, buffer, req.tenantId]
-      );
-
-      res.status(201).json({ url: `/api/uploads/${filename}` });
+      res.status(201).json(result);
     } catch (err) {
       next(err);
     }
@@ -187,49 +186,168 @@ export function createAdminRouter(db, options = {}) {
   router.get('/dashboard', async (req, res, next) => {
     try {
       const tenantId = req.tenantId;
-      const [ordersRes, revenueRes, lowStockRes, promoStockRes, suggestionsRes] = await Promise.all([
-        db.query(
-          `SELECT status, COUNT(*)::int AS count
-           FROM orders
-           WHERE tenant_id = $1
-           GROUP BY status`,
-          [tenantId]
-        ),
-        db.query(
-          `SELECT
-             COALESCE(SUM(CASE WHEN status <> 'CANCELADO' THEN total ELSE 0 END), 0) AS total_revenue,
-             COUNT(CASE WHEN status <> 'CANCELADO' THEN 1 END)::int AS active_orders_count,
-             COUNT(CASE WHEN status = 'PENDENTE' THEN 1 END)::int AS pending_orders_count
-           FROM orders
-           WHERE tenant_id = $1`,
-          [tenantId]
-        ),
-        db.query(
-          `SELECT COUNT(*)::int AS low_stock_count
-           FROM stock_items
-           WHERE quantity <= min_quantity AND COALESCE(active, TRUE) = TRUE AND tenant_id = $1`,
-          [tenantId]
-        ),
-        db.query(
-          `SELECT COUNT(*)::int AS promo_found_count
-           FROM stock_items
-           WHERE is_promotion_found = TRUE AND COALESCE(active, TRUE) = TRUE AND tenant_id = $1`,
-          [tenantId]
-        ),
-        db.query(
-          `SELECT COUNT(*)::int AS pending_suggestions_count
-           FROM price_suggestions
-           WHERE status = 'PENDING' AND tenant_id = $1`,
-          [tenantId]
-        ),
-      ]);
+      const period = resolvePeriodRange({
+        preset: req.query.preset,
+        from: req.query.from,
+        to: req.query.to,
+        defaultPreset: 'all',
+      });
+      const orderParams = [tenantId];
+      const dateClause = period.isAllTime
+        ? ''
+        : (() => {
+            orderParams.push(period.fromIso, period.toIso);
+            return ' AND created_at >= $2 AND created_at <= $3';
+          })();
+
+      const [ordersRes, revenueRes, lowStockRes, promoStockRes, suggestionsRes, webhookAlerts] =
+        await Promise.all([
+          db.query(
+            `SELECT status, COUNT(*)::int AS count
+             FROM orders
+             WHERE tenant_id = $1${dateClause}
+             GROUP BY status`,
+            orderParams
+          ),
+          db.query(
+            `SELECT
+               COALESCE(SUM(CASE WHEN status <> 'CANCELADO' THEN total ELSE 0 END), 0) AS total_revenue,
+               COALESCE(SUM(CASE WHEN status <> 'CANCELADO' AND payment_status = 'APROVADO' THEN total ELSE 0 END), 0) AS paid_revenue,
+               COUNT(CASE WHEN status <> 'CANCELADO' THEN 1 END)::int AS active_orders_count,
+               COUNT(CASE WHEN status = 'PENDENTE' THEN 1 END)::int AS pending_orders_count,
+               COUNT(CASE WHEN status = 'CANCELADO' THEN 1 END)::int AS cancelled_orders_count
+             FROM orders
+             WHERE tenant_id = $1${dateClause}`,
+            orderParams
+          ),
+          db.query(
+            `SELECT COUNT(*)::int AS low_stock_count
+             FROM stock_items
+             WHERE quantity <= min_quantity AND COALESCE(active, TRUE) = TRUE AND tenant_id = $1`,
+            [tenantId]
+          ),
+          db.query(
+            `SELECT COUNT(*)::int AS promo_found_count
+             FROM stock_items
+             WHERE is_promotion_found = TRUE AND COALESCE(active, TRUE) = TRUE AND tenant_id = $1`,
+            [tenantId]
+          ),
+          db.query(
+            `SELECT COUNT(*)::int AS pending_suggestions_count
+             FROM price_suggestions
+             WHERE status = 'PENDING' AND tenant_id = $1`,
+            [tenantId]
+          ),
+          countWebhookFailureAlerts(db, tenantId, { hours: 24 }),
+        ]);
+
+      const revRow = revenueRes.rows[0] || {};
+      const activeCount = Number(revRow.active_orders_count || 0);
+      const totalRevenue = roundCurrency(revRow.total_revenue || 0);
+      const averageTicket = activeCount > 0 ? roundCurrency(totalRevenue / activeCount) : 0;
 
       res.json({
         ordersByStatus: ordersRes.rows,
-        revenue: revenueRes.rows[0],
+        revenue: {
+          total_revenue: revRow.total_revenue,
+          active_orders_count: activeCount,
+          pending_orders_count: Number(revRow.pending_orders_count || 0),
+        },
+        averageTicket,
+        paidRevenue: roundCurrency(revRow.paid_revenue || 0),
+        cancelledOrdersCount: Number(revRow.cancelled_orders_count || 0),
+        webhookAlertsCount: webhookAlerts,
+        period,
         lowStockCount: lowStockRes.rows[0].low_stock_count,
         promoFoundCount: promoStockRes.rows[0].promo_found_count,
         pendingSuggestionsCount: suggestionsRes.rows[0].pending_suggestions_count,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- REPORTS & OBSERVABILITY ---
+  router.get('/reports/sales', async (req, res, next) => {
+    try {
+      const report = await getSalesReport(db, req.tenantId, {
+        preset: req.query.preset,
+        from: req.query.from,
+        to: req.query.to,
+      });
+      res.json(report);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/reports/products', async (req, res, next) => {
+    try {
+      const report = await getProductsReport(db, req.tenantId, {
+        preset: req.query.preset,
+        from: req.query.from,
+        to: req.query.to,
+      });
+      res.json(report);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/reports/stock', async (req, res, next) => {
+    try {
+      const report = await getStockReport(db, req.tenantId, {
+        preset: req.query.preset,
+        from: req.query.from,
+        to: req.query.to,
+      });
+      res.json(report);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/reports/export', async (req, res, next) => {
+    try {
+      const { filename, contentType, csv } = await exportReportCsv(db, req.tenantId, {
+        type: req.query.type || 'sales',
+        preset: req.query.preset,
+        from: req.query.from,
+        to: req.query.to,
+      });
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(csv);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/observability', async (req, res, next) => {
+    try {
+      const hours = req.query.hours;
+      const [webhookAlerts, integrationMetrics] = await Promise.all([
+        getWebhookFailureAlerts(db, req.tenantId, { hours }),
+        getExternalIntegrationMetrics(db, req.tenantId, {
+          config,
+          windowHours: hours,
+        }),
+      ]);
+      const httpMetrics = options.metricsCollector?.snapshot
+        ? options.metricsCollector.snapshot({ tenantId: req.tenantId })
+        : null;
+
+      res.json({
+        http: httpMetrics,
+        webhookAlerts,
+        externalIntegrations: integrationMetrics,
+        process: {
+          uptimeSeconds: Math.floor(process.uptime()),
+          memoryRssMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 100) / 100,
+          nodeVersion: process.version,
+        },
       });
     } catch (err) {
       next(err);
@@ -297,13 +415,26 @@ export function createAdminRouter(db, options = {}) {
       const orderIds = orders.map((o) => o.id);
       const itemsByOrder = new Map();
       const historyByOrder = new Map();
+      const latestPaymentByOrder = new Map();
       if (orderIds.length > 0) {
-        const [{ rows: items }, { rows: historyRows }] = await Promise.all([
+        const [{ rows: items }, { rows: historyRows }, { rows: payRows }] = await Promise.all([
           db.query(`SELECT * FROM order_items WHERE order_id = ANY($1::int[]) ORDER BY id`, [orderIds]),
           db.query(
             `SELECT * FROM order_status_history
              WHERE order_id = ANY($1::int[]) AND tenant_id = $2
              ORDER BY created_at ASC, id ASC`,
+            [orderIds, tenantId]
+          ),
+          db.query(
+            `SELECT DISTINCT ON (order_id)
+                    id, order_id, provider, internal_reference, provider_preference_id,
+                    provider_payment_id, checkout_url, sandbox_mode, status, provider_status,
+                    provider_status_detail, payment_method_type, payment_method_id,
+                    amount, refunded_amount, fee_amount, net_amount, currency,
+                    expires_at, paid_at, provider_updated_at, created_at, updated_at
+             FROM payments
+             WHERE order_id = ANY($1::int[]) AND tenant_id = $2
+             ORDER BY order_id, created_at DESC, id DESC`,
             [orderIds, tenantId]
           ),
         ]);
@@ -319,6 +450,11 @@ export function createAdminRouter(db, options = {}) {
           }
           historyByOrder.get(hist.order_id).push(hist);
         }
+        for (const pay of payRows) {
+          if (!latestPaymentByOrder.has(pay.order_id)) {
+            latestPaymentByOrder.set(pay.order_id, formatPaymentSummary(pay));
+          }
+        }
       }
 
       res.json({
@@ -328,6 +464,7 @@ export function createAdminRouter(db, options = {}) {
           payment_status: o.payment_status || (o.status === 'CANCELADO' ? 'CANCELADO' : 'AGUARDANDO_PAGAMENTO'),
           items: itemsByOrder.get(o.id) || [],
           statusHistory: historyByOrder.get(o.id) || [],
+          latestPayment: latestPaymentByOrder.get(o.id) || null,
           allowedNextStatuses: getAllowedNextStatuses(o.status, o.fulfillment_type || 'DELIVERY'),
         })),
         pagination: { limit, offset, count: orders.length },
@@ -368,6 +505,16 @@ export function createAdminRouter(db, options = {}) {
         source: 'OPERACAO',
       });
       const channelSync = await propagateOrderStatusToChannel(db, order, order.status, fetcher, tenantId);
+      if (
+        order.customer_email &&
+        ['CONFIRMADO', 'SAIU_ENTREGA', 'ENTREGUE', 'CANCELADO'].includes(order.status)
+      ) {
+        await dispatchOrderLifecycleEmail(
+          db,
+          { eventType: 'ORDER_STATUS_UPDATED', order, tenantId },
+          { config, fetcher }
+        );
+      }
       res.json({ order, channelSync });
     } catch (err) {
       next(err);
@@ -387,7 +534,125 @@ export function createAdminRouter(db, options = {}) {
       const channelSync = order.alreadyCancelled
         ? { synced: false, skipped: 'already_cancelled' }
         : await propagateOrderStatusToChannel(db, order, 'CANCELADO', fetcher, tenantId);
+      if (!order.alreadyCancelled && order.customer_email) {
+        await dispatchOrderLifecycleEmail(
+          db,
+          { eventType: 'ORDER_STATUS_UPDATED', order, tenantId },
+          { config, fetcher }
+        );
+      }
       res.json({ order, channelSync, alreadyCancelled: Boolean(order.alreadyCancelled) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- PAYMENT GATEWAY (Checkout Pro / Refunds / Sync / Config) ---
+  router.get('/settings/payments', async (req, res, next) => {
+    try {
+      const paymentConfig = await getPaymentProviderConfig(db, req.tenantId, config);
+      res.json({ paymentConfig });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/settings/payments', async (req, res, next) => {
+    try {
+      const paymentConfig = await updatePaymentProviderConfig(db, req.body || {}, req.tenantId, config);
+      res.json({ paymentConfig });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/orders/:id/payment-session', async (req, res, next) => {
+    try {
+      const orderId = parsePositiveIntId(req.params.id, 'Pedido');
+      const idempotencyKey = req.get('idempotency-key') || req.body?.idempotencyKey || null;
+      const result = await createPaymentSession(
+        db,
+        {
+          orderId,
+          provider: req.body?.provider || config.paymentProvider || 'MERCADO_PAGO',
+          idempotencyKey,
+        },
+        req.tenantId,
+        { config, fetcher, actor: getRequestActor(req) }
+      );
+      if (result.idempotentReplay) {
+        res.setHeader('X-Idempotent-Replay', 'true');
+        return res.status(200).json(result);
+      }
+      return res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/orders/:id/payments', async (req, res, next) => {
+    try {
+      const orderId = parsePositiveIntId(req.params.id, 'Pedido');
+      const data = await getOrderPayments(db, orderId, req.tenantId);
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/payments/:id', async (req, res, next) => {
+    try {
+      const paymentId = parsePositiveIntId(req.params.id, 'Pagamento');
+      const detail = await getPaymentDetail(db, paymentId, req.tenantId);
+      res.json(detail);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/payments/:id/sync', async (req, res, next) => {
+    try {
+      const paymentId = parsePositiveIntId(req.params.id, 'Pagamento');
+      const result = await syncPaymentStatus(db, paymentId, req.tenantId, {
+        providerPaymentId: req.body?.providerPaymentId,
+        config,
+        fetcher,
+        actor: getRequestActor(req),
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/payments/:id/cancel', async (req, res, next) => {
+    try {
+      const paymentId = parsePositiveIntId(req.params.id, 'Pagamento');
+      const result = await cancelGatewayPayment(db, paymentId, req.tenantId, {
+        reason: req.body?.reason,
+        config,
+        fetcher,
+        actor: getRequestActor(req),
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/payments/:id/refund', async (req, res, next) => {
+    try {
+      const paymentId = parsePositiveIntId(req.params.id, 'Pagamento');
+      const idempotencyKey = req.get('idempotency-key') || req.body?.idempotencyKey || null;
+      const result = await refundGatewayPayment(db, paymentId, req.tenantId, {
+        amount: req.body?.amount,
+        reason: req.body?.reason,
+        idempotencyKey,
+        config,
+        fetcher,
+        actor: getRequestActor(req),
+      });
+      res.status(result.idempotentReplay ? 200 : 201).json(result);
     } catch (err) {
       next(err);
     }
@@ -534,9 +799,17 @@ export function createAdminRouter(db, options = {}) {
   // Ad-hoc prompt search across Mercado Livre, Shopee, and Amazon
   router.post('/stock/search-prompt', async (req, res) => {
     try {
-      const { prompt, marketplaces, referenceCost = 0, unitCost = 0 } = req.body || {};
+      const {
+        prompt,
+        marketplaces,
+        referenceCost = 0,
+        unitCost = 0,
+        unit,
+        packageWeight,
+        packageWeightUnit,
+      } = req.body || {};
       const outcome = await searchMarketplacesByPrompt(
-        { prompt, marketplaces, referenceCost, unitCost },
+        { prompt, marketplaces, referenceCost, unitCost, unit, packageWeight, packageWeightUnit },
         fetcher
       );
       res.json(outcome);
@@ -1591,6 +1864,60 @@ export function createAdminRouter(db, options = {}) {
       next(err);
     }
   });
+
+  // --- EXTERNAL INTEGRATIONS & NOTIFICATIONS (ViaCEP, IBGE, Resend, Image Storage) ---
+  router.get('/integrations/external', async (req, res, next) => {
+    try {
+      const overview = await getExternalIntegrationMetrics(db, req.tenantId, { config });
+      res.json(overview);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/integrations/external/test-email',
+    rateLimiters.testEmail || passthrough,
+    async (req, res, next) => {
+      try {
+        const to = String(req.body?.to || req.user?.email || '').trim();
+        if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+          return res.status(400).json({ error: 'Informe um e-mail destinatário válido para o teste.' });
+        }
+        let storeName = 'Dociê Confeitaria';
+        const { rows } = await db.query(
+          `SELECT store_name FROM store_settings WHERE tenant_id = $1 LIMIT 1`,
+          [req.tenantId]
+        );
+        if (rows[0]?.store_name) storeName = rows[0].store_name;
+
+        const content = buildOrderEmailContent({
+          eventType: 'TEST_EMAIL',
+          storeName,
+          appPublicUrl: config.appPublicUrl,
+        });
+        const idempotencyKey =
+          req.get('idempotency-key') ||
+          `test-email-${req.tenantId}-${Math.floor(Date.now() / 10000)}`;
+        const result = await sendTransactionalEmail(
+          db,
+          {
+            tenantId: req.tenantId,
+            to,
+            subject: content.subject,
+            html: content.html,
+            text: content.text,
+            idempotencyKey,
+            templateType: 'TEST_EMAIL',
+          },
+          { config, fetcher }
+        );
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   // --- MULTICHANNEL INTEGRATIONS (iFood & Quero Delivery) ---
   router.get('/integrations', async (req, res, next) => {

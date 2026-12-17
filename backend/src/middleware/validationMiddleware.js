@@ -200,6 +200,24 @@ export function validateCreateOrderPayload(req, res, next) {
       details.push({ field: 'couponCode', message: 'Cupom deve ter no máximo 40 caracteres.' });
     }
   }
+  if (body.customerEmail !== undefined && body.customerEmail !== null && String(body.customerEmail).trim() !== '') {
+    const cleanEmail = typeof body.customerEmail === 'string' ? body.customerEmail.trim() : '';
+    if (!cleanEmail || cleanEmail.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      details.push({
+        field: 'customerEmail',
+        message: 'Informe um e-mail válido (máx. 160 caracteres).',
+      });
+    }
+  }
+  if (body.addressZip !== undefined && body.addressZip !== null && String(body.addressZip).trim() !== '') {
+    const cleanZip = typeof body.addressZip === 'string' ? body.addressZip.trim() : '';
+    if (!/^\d{5}-?\d{3}$/.test(cleanZip)) {
+      details.push({
+        field: 'addressZip',
+        message: 'Informe um CEP válido com 8 dígitos numéricos (ex.: 01001-000).',
+      });
+    }
+  }
 
   const rawPm = body.paymentMethod ?? 'PIX';
   const pm = typeof rawPm === 'string' ? rawPm.trim().toUpperCase() : '';

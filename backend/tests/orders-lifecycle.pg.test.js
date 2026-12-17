@@ -43,7 +43,12 @@ test('PostgreSQL integration: full order lifecycle, snapshots, idempotency, conc
   skip: !PG_URL ? 'TEST_DATABASE_URL (ou DATABASE_URL local) não definido.' : false,
 }, async (t) => {
   const pool = createPool(PG_URL);
-  await runMigrations(pool);
+  const { rows: tblCheck } = await pool.query(
+    `SELECT to_regclass('public.external_integration_logs') AS tbl`
+  );
+  if (!tblCheck[0]?.tbl) {
+    await runMigrations(pool);
+  }
 
   const uniqueSuffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
   let tenantAId = null;

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client.js';
 import {
   FULFILLMENT_TYPE_META,
@@ -48,12 +48,24 @@ function getNextStepAction(order) {
   return null;
 }
 
+function generateRefundIdemKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `refund-${crypto.randomUUID()}`;
+  }
+  return `refund-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function OrdersTab({ orders, onReload, onOpenOperations, showToast }) {
   const [filterStatus, setFilterStatus] = useState('TODOS');
   const [filterChannel, setFilterChannel] = useState('TODOS');
   const [updatingId, setUpdatingId] = useState(null);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [refundTarget, setRefundTarget] = useState(null);
+  const [refundAmount, setRefundAmount] = useState('');
+  const [refundReason, setRefundReason] = useState('');
+  const [paymentActionId, setPaymentActionId] = useState(null);
+  const refundIdemKeyRef = useRef('');
 
   const counts = useMemo(() => {
     const map = { TODOS: orders.length };
@@ -99,6 +111,64 @@ export function OrdersTab({ orders, onReload, onOpenOperations, showToast }) {
       return;
     }
     handleStatusChange(order.id, newStatus);
+  }
+
+  async function handleSyncPayment(paymentId) {
+    try {
+      setPaymentActionId(paymentId);
+      await api.syncPaymentStatus(paymentId);
+      showToast('Status do pagamento sincronizado com o provedor.', 'success');
+      await onReload();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setPaymentActionId(null);
+    }
+  }
+
+  async function handleCancelPayment(paymentId) {
+    try {
+      setPaymentActionId(paymentId);
+      await api.cancelGatewayPayment(paymentId, 'Cancelado pelo administrador');
+      showToast('Cobrança cancelada no gateway.', 'success');
+      await onReload();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setPaymentActionId(null);
+    }
+  }
+
+  async function handleConfirmRefund() {
+    if (!refundTarget) return;
+    try {
+      setPaymentActionId(refundTarget.id);
+      if (!refundIdemKeyRef.current) {
+        refundIdemKeyRef.current = generateRefundIdemKey();
+      }
+      const parsedAmount = refundAmount.trim()
+        ? Number(refundAmount.trim().replace(',', '.'))
+        : undefined;
+      await api.refundGatewayPayment(
+        refundTarget.id,
+        {
+          ...(parsedAmount !== undefined ? { amount: parsedAmount } : {}),
+          ...(refundReason.trim() ? { reason: refundReason.trim() } : {}),
+        },
+        { idempotencyKey: refundIdemKeyRef.current }
+      );
+      showToast('Estorno registrado com sucesso.', 'success');
+      refundIdemKeyRef.current = '';
+      setRefundTarget(null);
+      setRefundAmount('');
+      setRefundReason('');
+      await onReload();
+    } catch (err) {
+      refundIdemKeyRef.current = generateRefundIdemKey();
+      showToast(err.message, 'error');
+    } finally {
+      setPaymentActionId(null);
+    }
   }
 
   return (
@@ -313,6 +383,76 @@ export function OrdersTab({ orders, onReload, onOpenOperations, showToast }) {
                   </div>
                 </div>
 
+                {order.latestPayment && (
+                  <div
+                    style={{
+                      fontSize: '0.8rem',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      background: 'var(--surface-muted, rgba(0,0,0,0.03))',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div className="flex-between" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span>
+                        <strong>{order.latestPayment.provider}</strong>{' '}
+                        {order.latestPayment.sandboxMode ? '(Sandbox)' : ''}
+                        {order.latestPayment.providerPaymentId
+                          ? ` · #${order.latestPayment.providerPaymentId}`
+                          : ''}
+                      </span>
+                      <span className="tabular muted">
+                        {order.latestPayment.feeAmount !== null &&
+                        order.latestPayment.netAmount !== null
+                          ? `Tarifa ${formatBRL(order.latestPayment.feeAmount)} · Líquido ${formatBRL(
+                              order.latestPayment.netAmount
+                            )}`
+                          : `Valor ${formatBRL(order.latestPayment.amount)}`}
+                      </span>
+                    </div>
+                    <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                      {order.latestPayment.providerPaymentId && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={paymentActionId === order.latestPayment.id}
+                          onClick={() => handleSyncPayment(order.latestPayment.id)}
+                        >
+                          Sincronizar pagamento
+                        </button>
+                      )}
+                      {order.latestPayment.status === 'AGUARDANDO_PAGAMENTO' && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={paymentActionId === order.latestPayment.id}
+                          onClick={() => handleCancelPayment(order.latestPayment.id)}
+                        >
+                          Cancelar cobrança
+                        </button>
+                      )}
+                      {(order.latestPayment.status === 'APROVADO' ||
+                        order.latestPayment.status === 'ESTORNADO_PARCIAL') && (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={paymentActionId === order.latestPayment.id}
+                          onClick={() => {
+                            refundIdemKeyRef.current = generateRefundIdemKey();
+                            setRefundAmount('');
+                            setRefundReason('');
+                            setRefundTarget(order.latestPayment);
+                          }}
+                        >
+                          Estornar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {Array.isArray(order.statusHistory) && order.statusHistory.length > 0 && (
                   <details style={{ fontSize: '0.8rem' }}>
                     <summary style={{ cursor: 'pointer', color: 'var(--ink-muted)' }}>
@@ -414,6 +554,60 @@ export function OrdersTab({ orders, onReload, onOpenOperations, showToast }) {
             setCancelReason('');
           }
         }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(refundTarget)}
+        title={`Estornar pagamento #${refundTarget?.id || ''}?`}
+        description={
+          <div>
+            <p style={{ margin: '0 0 10px' }}>
+              Informe um valor menor para estorno parcial ou deixe em branco para estornar todo o saldo disponível (
+              {formatBRL(
+                Math.max(
+                  0,
+                  Number(refundTarget?.amount || 0) - Number(refundTarget?.refundedAmount || 0)
+                )
+              )}
+              ).
+            </p>
+            <input
+              type="number"
+              step="0.01"
+              min="0.01"
+              className="input"
+              style={{ marginBottom: 8 }}
+              placeholder="Valor parcial (opcional — vazio = estorno total)"
+              value={refundAmount}
+              onChange={(e) => {
+                refundIdemKeyRef.current = generateRefundIdemKey();
+                setRefundAmount(e.target.value);
+              }}
+            />
+            <textarea
+              className="input"
+              rows={2}
+              maxLength={300}
+              placeholder="Motivo do estorno (opcional)"
+              value={refundReason}
+              onChange={(e) => {
+                refundIdemKeyRef.current = generateRefundIdemKey();
+                setRefundReason(e.target.value);
+              }}
+            />
+          </div>
+        }
+        confirmLabel="Confirmar estorno"
+        cancelLabel="Voltar"
+        tone="danger"
+        loading={Boolean(refundTarget && paymentActionId === refundTarget.id)}
+        onCancel={() => {
+          refundIdemKeyRef.current = '';
+          setRefundTarget(null);
+          setRefundAmount('');
+          setRefundReason('');
+        }}
+        onConfirm={handleConfirmRefund}
       />
     </div>
   );

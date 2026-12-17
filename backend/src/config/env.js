@@ -101,6 +101,21 @@ export function validateEnv(runtimeEnv = process.env) {
   const isProduction = nodeEnv === 'production';
   const seedOnStartup = String(runtimeEnv.SEED_ON_STARTUP || '').toLowerCase() === 'true';
 
+  if (
+    !isProduction &&
+    runtimeEnv.MP_SANDBOX_MODE !== undefined &&
+    String(runtimeEnv.MP_SANDBOX_MODE).trim().toLowerCase() === 'false'
+  ) {
+    throw new Error(
+      'MP_SANDBOX_MODE=false (credenciais de produção do gateway) não é permitido fora de NODE_ENV=production.'
+    );
+  }
+
+  const mpSandboxMode =
+    runtimeEnv.MP_SANDBOX_MODE !== undefined
+      ? String(runtimeEnv.MP_SANDBOX_MODE).trim().toLowerCase() !== 'false'
+      : !isProduction;
+
   const databaseUrl = required(
     'DATABASE_URL',
     'postgresql://docie:docie123@localhost:5432/docie_db',
@@ -124,6 +139,69 @@ export function validateEnv(runtimeEnv = process.env) {
     adminPassword = 'admin123';
   }
 
+  const mpAccessToken = String(runtimeEnv.MP_ACCESS_TOKEN || '').trim();
+  const mpWebhookSecret = String(runtimeEnv.MP_WEBHOOK_SECRET || '').trim();
+  const mpNotificationUrl = String(runtimeEnv.MP_NOTIFICATION_URL || '').trim();
+  const appPublicUrl =
+    String(runtimeEnv.APP_PUBLIC_URL || 'http://localhost:5173').trim().replace(/\/+$/, '') ||
+    'http://localhost:5173';
+
+  if (isProduction && !mpSandboxMode && mpAccessToken) {
+    if (mpWebhookSecret.length < 16) {
+      throw new Error(
+        'Variável de ambiente MP_WEBHOOK_SECRET (mínimo 16 caracteres) é obrigatória quando MP_ACCESS_TOKEN está ativo em produção.'
+      );
+    }
+    if (!/^https:\/\//i.test(appPublicUrl)) {
+      throw new Error(
+        'Variável de ambiente APP_PUBLIC_URL deve usar HTTPS quando o gateway está ativo em produção.'
+      );
+    }
+    if (mpNotificationUrl && !/^https:\/\//i.test(mpNotificationUrl)) {
+      throw new Error('Variável de ambiente MP_NOTIFICATION_URL deve usar HTTPS em produção.');
+    }
+  }
+
+  const postalCodeProvider =
+    String(runtimeEnv.POSTAL_CODE_PROVIDER || 'VIACEP').trim().toUpperCase() || 'VIACEP';
+  const locationProvider =
+    String(runtimeEnv.LOCATION_PROVIDER || 'IBGE').trim().toUpperCase() || 'IBGE';
+  const emailProvider =
+    String(runtimeEnv.EMAIL_PROVIDER || 'RESEND').trim().toUpperCase() || 'RESEND';
+  const resendApiKey = String(runtimeEnv.RESEND_API_KEY || '').trim();
+  const emailFrom = String(runtimeEnv.EMAIL_FROM || '').trim();
+  const emailReplyTo = String(runtimeEnv.EMAIL_REPLY_TO || '').trim();
+  const resendDailyQuotaLimit = parsePositiveInt(runtimeEnv.RESEND_DAILY_QUOTA_LIMIT, 100);
+  const resendMonthlyQuotaLimit = parsePositiveInt(runtimeEnv.RESEND_MONTHLY_QUOTA_LIMIT, 3000);
+  const imageStorageProvider =
+    String(runtimeEnv.IMAGE_STORAGE_PROVIDER || 'LOCAL_PG').trim().toUpperCase() || 'LOCAL_PG';
+  const cloudinaryCloudName = String(runtimeEnv.CLOUDINARY_CLOUD_NAME || '').trim();
+  const cloudinaryApiKey = String(runtimeEnv.CLOUDINARY_API_KEY || '').trim();
+  const cloudinaryApiSecret = String(runtimeEnv.CLOUDINARY_API_SECRET || '').trim();
+  const cloudinaryFolder = String(runtimeEnv.CLOUDINARY_FOLDER || 'docie-menu').trim() || 'docie-menu';
+  const imageStorageFallbackLocal =
+    runtimeEnv.IMAGE_STORAGE_FALLBACK_LOCAL !== undefined
+      ? String(runtimeEnv.IMAGE_STORAGE_FALLBACK_LOCAL).trim().toLowerCase() !== 'false'
+      : true;
+
+  if (!['LOCAL_PG', 'CLOUDINARY'].includes(imageStorageProvider)) {
+    throw new Error('Variável IMAGE_STORAGE_PROVIDER inválida. Use LOCAL_PG ou CLOUDINARY.');
+  }
+  if (
+    isProduction &&
+    imageStorageProvider === 'CLOUDINARY' &&
+    (!cloudinaryCloudName || !cloudinaryApiKey || !cloudinaryApiSecret)
+  ) {
+    throw new Error(
+      'Credenciais CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY e CLOUDINARY_API_SECRET são obrigatórias quando IMAGE_STORAGE_PROVIDER=CLOUDINARY em produção.'
+    );
+  }
+  if (isProduction && resendApiKey && !emailFrom) {
+    throw new Error(
+      'Variável EMAIL_FROM é obrigatória quando RESEND_API_KEY está configurada em produção.'
+    );
+  }
+
   return Object.freeze({
     nodeEnv,
     isProduction,
@@ -139,9 +217,39 @@ export function validateEnv(runtimeEnv = process.env) {
     defaultTenantId: parsePositiveInt(runtimeEnv.DEFAULT_TENANT_ID, 1),
     defaultTenantSlug: String(runtimeEnv.DEFAULT_TENANT_SLUG || 'docie-principal').trim() || 'docie-principal',
     channelSyncSecret: runtimeEnv.CHANNEL_SYNC_SECRET || '',
+    paymentProvider: String(runtimeEnv.PAYMENT_PROVIDER || 'MERCADO_PAGO').trim().toUpperCase() || 'MERCADO_PAGO',
+    mpSandboxMode,
+    mpAccessToken,
+    mpWebhookSecret,
+    mpNotificationUrl,
+    appPublicUrl,
+    paymentWebhookToleranceSeconds: parseNonNegativeNumber(
+      runtimeEnv.PAYMENT_WEBHOOK_TOLERANCE_SECONDS,
+      300
+    ),
     rateLimitLoginMax: parsePositiveInt(runtimeEnv.RATE_LIMIT_LOGIN_MAX, 10),
     rateLimitOrdersMax: parsePositiveInt(runtimeEnv.RATE_LIMIT_ORDERS_MAX, 20),
     rateLimitTrackMax: parsePositiveInt(runtimeEnv.RATE_LIMIT_TRACK_MAX, 30),
+    rateLimitCepMax: parsePositiveInt(runtimeEnv.RATE_LIMIT_CEP_MAX, 30),
+    postalCodeProvider,
+    locationProvider,
+    emailProvider,
+    resendApiKey,
+    emailFrom,
+    emailReplyTo,
+    resendDailyQuotaLimit,
+    resendMonthlyQuotaLimit,
+    imageStorageProvider,
+    cloudinaryCloudName,
+    cloudinaryApiKey,
+    cloudinaryApiSecret,
+    cloudinaryFolder,
+    imageStorageFallbackLocal,
+    externalHttpTimeoutMs: parsePositiveInt(runtimeEnv.EXTERNAL_HTTP_TIMEOUT_MS, 4500),
+    externalHttpMaxRetries: Math.min(
+      3,
+      Math.max(0, Math.round(parseNonNegativeNumber(runtimeEnv.EXTERNAL_HTTP_MAX_RETRIES, 1)))
+    ),
   });
 }
 

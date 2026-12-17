@@ -5,7 +5,11 @@ import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express from 'express';
 import { validateEnv } from './config/env.js';
-import { logEvent, requestObservabilityMiddleware } from './middleware/observabilityMiddleware.js';
+import {
+  createMetricsCollector,
+  logEvent,
+  requestObservabilityMiddleware,
+} from './middleware/observabilityMiddleware.js';
 import { createRateLimiter, securityHeadersMiddleware } from './middleware/securityMiddleware.js';
 import { createAdminRouter } from './routes/adminRoutes.js';
 import { createPublicRouter } from './routes/publicRoutes.js';
@@ -15,6 +19,7 @@ import {
   syncAllEnabledChannels,
 } from './services/channels/channelSyncService.js';
 import { verifyIfoodSignature } from './services/channels/ifoodAdapter.js';
+import { processPaymentWebhook } from './services/payments/paymentService.js';
 import { createSessionRevocationStore } from './services/sessionRevocationService.js';
 
 function resolveDefaultUploadsDir() {
@@ -58,13 +63,21 @@ export function createApp(db, options = {}) {
       ? rawCors.split(',').map((o) => o.trim()).filter(Boolean)
       : rawCors;
 
-  app.use(requestObservabilityMiddleware({ silent: Boolean(options.disableRequestLogs) }));
+  const metricsCollector = options.metricsCollector || createMetricsCollector();
+  app.locals.metricsCollector = metricsCollector;
+
+  app.use(
+    requestObservabilityMiddleware({
+      silent: Boolean(options.disableRequestLogs),
+      metricsCollector,
+    })
+  );
   app.use(securityHeadersMiddleware({ isProduction: config.isProduction }));
   app.use(
     cors({
       origin: corsOrigin,
       credentials: corsOrigin !== '*',
-      exposedHeaders: ['X-Request-Id', 'X-API-Version', 'X-Idempotent-Replay'],
+      exposedHeaders: ['X-Request-Id', 'X-API-Version', 'X-Idempotent-Replay', 'Content-Disposition'],
     })
   );
   app.use(
@@ -113,7 +126,50 @@ export function createApp(db, options = {}) {
       enabled: rlEnabled,
       trustCloudflare,
     }),
+    payments: createRateLimiter({
+      windowMs: rlConfig.payments?.windowMs ?? 60 * 1000,
+      max: rlConfig.payments?.max ?? 20,
+      keyPrefix: 'payments',
+      message: 'Muitas tentativas de sessão de pagamento. Aguarde instantes.',
+      enabled: rlEnabled,
+      trustCloudflare,
+    }),
+    webhooks: createRateLimiter({
+      windowMs: rlConfig.webhooks?.windowMs ?? 60 * 1000,
+      max: rlConfig.webhooks?.max ?? 120,
+      keyPrefix: 'pay_webhooks',
+      message: 'Muitas notificações de webhook recebidas.',
+      enabled: rlEnabled,
+      trustCloudflare,
+    }),
+    cepLookup: createRateLimiter({
+      windowMs: rlConfig.cepLookup?.windowMs ?? 60 * 1000,
+      max: rlConfig.cepLookup?.max ?? config.rateLimitCepMax ?? 30,
+      keyPrefix: 'cep_lookup',
+      message: 'Muitas consultas de CEP realizadas. Aguarde instantes.',
+      enabled: rlEnabled,
+      trustCloudflare,
+    }),
+    locations: createRateLimiter({
+      windowMs: rlConfig.locations?.windowMs ?? 60 * 1000,
+      max: rlConfig.locations?.max ?? 60,
+      keyPrefix: 'locations',
+      message: 'Muitas consultas de localidades. Aguarde instantes.',
+      enabled: rlEnabled,
+      trustCloudflare,
+    }),
+    testEmail: createRateLimiter({
+      windowMs: rlConfig.testEmail?.windowMs ?? 60 * 1000,
+      max: rlConfig.testEmail?.max ?? 5,
+      keyPrefix: 'test_email',
+      message: 'Muitos envios de e-mail de teste. Aguarde instantes.',
+      enabled: rlEnabled,
+      trustCloudflare,
+    }),
   };
+  const appConfig = options.awaitNotifications
+    ? Object.freeze({ ...config, awaitNotifications: true })
+    : config;
   const allowedOrigins = Array.isArray(corsOrigin)
     ? corsOrigin
     : corsOrigin === '*'
@@ -143,6 +199,27 @@ export function createApp(db, options = {}) {
       next(err);
     }
   });
+  apiRouter.post('/webhooks/payments/:provider', rateLimiters.webhooks || ((_req, _res, next) => next()), async (req, res, next) => {
+    try {
+      const result = await processPaymentWebhook(
+        db,
+        {
+          providerName: req.params.provider,
+          headers: req.headers,
+          query: req.query,
+          body: req.body || {},
+        },
+        {
+          config: appConfig,
+          fetcher: options.fetcher || globalThis.fetch,
+        }
+      );
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   apiRouter.post('/webhooks/:provider', async (req, res, next) => {
     try {
       const provider = normalizeProvider(req.params.provider);
@@ -232,8 +309,28 @@ export function createApp(db, options = {}) {
     }
   });
 
-  apiRouter.use(createPublicRouter(db, { config, revocationStore, rateLimiters, allowedOrigins }));
-  apiRouter.use('/admin', createAdminRouter(db, { ...options, config, uploadsDir, revocationStore, allowedOrigins }));
+  apiRouter.use(
+    createPublicRouter(db, {
+      config: appConfig,
+      revocationStore,
+      rateLimiters,
+      allowedOrigins,
+      fetcher: options.fetcher || globalThis.fetch,
+      metricsCollector,
+    })
+  );
+  apiRouter.use(
+    '/admin',
+    createAdminRouter(db, {
+      ...options,
+      config: appConfig,
+      rateLimiters,
+      uploadsDir,
+      revocationStore,
+      allowedOrigins,
+      metricsCollector,
+    })
+  );
 
   app.use(
     '/api/v1',

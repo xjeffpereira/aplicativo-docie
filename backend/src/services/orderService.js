@@ -36,6 +36,8 @@ export const PAYMENT_STATUSES = Object.freeze([
   'AGUARDANDO_PAGAMENTO',
   'APROVADO',
   'RECUSADO',
+  'EXPIRADO',
+  'ESTORNADO_PARCIAL',
   'ESTORNADO',
   'CANCELADO',
 ]);
@@ -565,16 +567,27 @@ export async function createOrder(db, payload, tenantId = 1, options = {}) {
   const {
     customerName,
     customerPhone,
+    customerEmail,
     fulfillmentType = 'DELIVERY',
     serviceAreaId,
     addressStreet,
     addressNumber,
     addressComplement,
+    addressZip,
     paymentMethod = 'PIX',
     notes,
     couponCode,
     items,
   } = payload;
+
+  const cleanCustomerEmail =
+    customerEmail && String(customerEmail).trim()
+      ? String(customerEmail).trim().toLowerCase().slice(0, 160)
+      : null;
+  const cleanAddressZip =
+    addressZip && String(addressZip).trim()
+      ? String(addressZip).replace(/\D/g, '').slice(0, 8) || null
+      : null;
 
   const idempotencyKey = normalizeIdempotencyKey(options.idempotencyKey ?? payload.idempotencyKey);
   const normalizedFulfillment = normalizeFulfillmentType(fulfillmentType);
@@ -736,15 +749,16 @@ export async function createOrder(db, payload, tenantId = 1, options = {}) {
         const persistedComplement =
           normalizedFulfillment === 'DELIVERY' ? addressComplement?.trim() || null : null;
 
-        // Preserve $1..$19 positional order for backwards compatibility with existing unit mocks
+        // Preserve $1..$23 positional order for backwards compatibility with existing unit mocks
         const { rows: orderRows } = await client.query(
           `INSERT INTO orders (
             order_code, customer_name, customer_phone, service_area_id,
             neighborhood_snapshot, address_street, address_number, address_complement,
             payment_method, pix_payload, pix_txid, notes, coupon_id, coupon_code_snapshot,
             subtotal, delivery_fee, discount_amount, total, status, stock_deducted, tenant_id,
-            fulfillment_type, payment_status, idempotency_key, request_fingerprint
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'PENDENTE',TRUE,$19,$20,$21,$22,$23)
+            fulfillment_type, payment_status, idempotency_key, request_fingerprint,
+            customer_email, address_zip
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'PENDENTE',TRUE,$19,$20,$21,$22,$23,$24,$25)
           RETURNING *`,
           [
             orderCode,
@@ -770,6 +784,8 @@ export async function createOrder(db, payload, tenantId = 1, options = {}) {
             'AGUARDANDO_PAGAMENTO',
             idempotencyKey,
             requestFingerprint,
+            cleanCustomerEmail,
+            normalizedFulfillment === 'DELIVERY' ? cleanAddressZip : null,
           ]
         );
 
@@ -992,13 +1008,27 @@ export async function updateOrderStatus(db, orderId, newStatus, tenantId = 1, op
        SET status = $1::varchar,
            stock_deducted = $2,
            updated_at = NOW(),
-           payment_status = CASE WHEN $1::varchar = 'CANCELADO' THEN 'CANCELADO' ELSE payment_status END,
+           payment_status = CASE WHEN $1::varchar = 'CANCELADO' AND payment_status NOT IN ('APROVADO', 'ESTORNADO_PARCIAL', 'ESTORNADO') THEN 'CANCELADO' ELSE payment_status END,
            cancellation_reason = CASE WHEN $1::varchar = 'CANCELADO' THEN COALESCE($5::text, cancellation_reason) ELSE cancellation_reason END,
            cancelled_at = CASE WHEN $1::varchar = 'CANCELADO' THEN NOW() ELSE cancelled_at END
        WHERE id = $3 AND tenant_id = $4
        RETURNING *`,
       [normalizedTarget, stockDeducted, order.id, tenantId, cleanReason]
     );
+
+    if (normalizedTarget === 'CANCELADO') {
+      await client.query(
+        `UPDATE payments
+         SET status = 'CANCELADO',
+             provider_status = COALESCE(provider_status, 'order_cancelled'),
+             updated_at = NOW()
+         WHERE order_id = $1
+           AND tenant_id = $2
+           AND status = 'AGUARDANDO_PAGAMENTO'
+           AND provider_payment_id IS NULL`,
+        [order.id, tenantId]
+      );
+    }
 
     await client.query(
       `INSERT INTO order_status_history (

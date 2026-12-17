@@ -12,6 +12,7 @@ build/
 
 # Runtime uploads
 backend/uploads/
+backups/
 
 # Logs
 *.log

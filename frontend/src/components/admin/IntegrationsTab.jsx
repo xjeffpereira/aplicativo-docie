@@ -26,6 +26,9 @@ export function IntegrationsTab({ menuItems = [], onReloadOrders, showToast }) {
   const [simMenuId, setSimMenuId] = useState('');
   const [simQty, setSimQty] = useState(1);
   const [copiedProvider, setCopiedProvider] = useState('');
+  const [externalData, setExternalData] = useState(null);
+  const [testEmailTo, setTestEmailTo] = useState('');
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const copyTimerRef = useRef(null);
 
   useEffect(() => {
@@ -37,11 +40,15 @@ export function IntegrationsTab({ menuItems = [], onReloadOrders, showToast }) {
   async function loadIntegrations() {
     try {
       setLoading(true);
-      const res = await api.getIntegrations();
+      const [res, extRes] = await Promise.all([
+        api.getIntegrations(),
+        api.getExternalIntegrations().catch(() => null),
+      ]);
       const list = res.integrations || [];
       setIntegrations(list);
       setSyncQueue(res.syncQueue || []);
       setRecentEvents(res.recentEvents || []);
+      if (extRes) setExternalData(extRes);
 
       const nextDrafts = {};
       for (const item of list) {
@@ -140,6 +147,28 @@ export function IntegrationsTab({ menuItems = [], onReloadOrders, showToast }) {
       showToast(err.message, 'error');
     } finally {
       setSimulatingProvider('');
+    }
+  }
+
+  async function handleSendTestEmail(e) {
+    e.preventDefault();
+    try {
+      setSendingTestEmail(true);
+      const res = await api.sendTestTransactionalEmail(testEmailTo.trim() || undefined);
+      if (res.sent) {
+        showToast('E-mail de teste enviado via Resend.', 'success');
+      } else if (res.reason === 'quota_exceeded') {
+        showToast('Cota gratuita do Resend atingida para o período.', 'error');
+      } else if (res.reason === 'unconfigured') {
+        showToast('Configure RESEND_API_KEY e EMAIL_FROM no backend para habilitar envios.', 'info');
+      } else {
+        showToast('Não foi possível enviar o e-mail de teste no momento.', 'error');
+      }
+      await loadIntegrations();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setSendingTestEmail(false);
     }
   }
 
@@ -511,6 +540,183 @@ export function IntegrationsTab({ menuItems = [], onReloadOrders, showToast }) {
           ]}
         />
       </div>
+
+      {externalData && (
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="flex-between" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <div>
+              <h3 style={{ fontSize: '1.35rem' }}>
+                Serviços externos gratuitos, CEP, notificações e imagens
+              </h3>
+              <p className="muted" style={{ margin: '4px 0 0' }}>
+                Adaptadores desacoplados no backend com timeout, retry limitado, cache, circuit breaker e fallback manual. {externalData.mapsPolicy?.reason}
+              </p>
+            </div>
+            <span className="badge badge-neutral">Janela {externalData.windowHours}h</span>
+          </div>
+
+          <div className="integration-grid">
+            {[
+              {
+                key: 'postalCode',
+                title: `CEP (${externalData.services?.postalCode?.provider || 'VIACEP'})`,
+                data: externalData.services?.postalCode,
+                extra: externalData.services?.postalCode?.termsSummary,
+              },
+              {
+                key: 'location',
+                title: `Municípios (${externalData.services?.location?.provider || 'IBGE'})`,
+                data: externalData.services?.location,
+                extra: externalData.services?.location?.termsSummary,
+              },
+              {
+                key: 'email',
+                title: `E-mail (${externalData.services?.email?.provider || 'RESEND'})`,
+                data: externalData.services?.email,
+                extra: externalData.services?.email?.quota
+                  ? `Cota UTC: ${externalData.services.email.quota.dailyUsed}/${externalData.services.email.quota.dailyLimit} hoje · ${externalData.services.email.quota.monthlyUsed}/${externalData.services.email.quota.monthlyLimit} no mês`
+                  : '',
+              },
+              {
+                key: 'imageStorage',
+                title: `Imagens (${externalData.services?.imageStorage?.activeProvider || 'LOCAL_PG'})`,
+                data: externalData.services?.imageStorage,
+                extra: externalData.services?.imageStorage?.fallbackLocalEnabled
+                  ? 'Fallback automático para LOCAL_PG ativo'
+                  : 'Sem fallback local automático',
+              },
+            ].map((card) => {
+              const m = card.data?.metrics || {};
+              const isOpen = card.data?.circuitState === 'OPEN';
+              return (
+                <div
+                  key={card.key}
+                  style={{
+                    padding: 12,
+                    borderRadius: 10,
+                    border: '1px solid var(--border)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div className="flex-between" style={{ gap: 8 }}>
+                    <strong>{card.title}</strong>
+                    <span
+                      className={`badge ${
+                        isOpen
+                          ? 'badge-red'
+                          : card.data?.configured
+                          ? 'badge-green'
+                          : 'badge-amber'
+                      }`}
+                    >
+                      {isOpen
+                        ? 'Circuito aberto'
+                        : card.data?.configured
+                        ? 'Ativo'
+                        : 'Não configurado'}
+                    </span>
+                  </div>
+                  <div className="muted tabular" style={{ fontSize: '0.82rem' }}>
+                    Chamadas: {m.totalCalls ?? 0} · Cache hit: {m.cacheHitRatePct ?? 0}% · Fallbacks:{' '}
+                    {m.fallbacks ?? 0} · Falhas: {m.failures ?? 0}
+                  </div>
+                  {card.extra && (
+                    <div className="muted" style={{ fontSize: '0.78rem' }}>
+                      {card.extra}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={handleSendTestEmail}
+            className="flex-between"
+            style={{
+              gap: 10,
+              flexWrap: 'wrap',
+              paddingTop: 8,
+              borderTop: '1px solid var(--border)',
+            }}
+          >
+            <div className="flex-gap" style={{ flex: 1, minWidth: 220 }}>
+              <input
+                type="email"
+                className="input"
+                placeholder="E-mail destinatário para teste (padrão: seu usuário)"
+                value={testEmailTo}
+                onChange={(e) => setTestEmailTo(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="btn btn-secondary btn-sm"
+                disabled={sendingTestEmail}
+              >
+                {sendingTestEmail ? 'Enviando...' : 'Enviar e-mail de teste'}
+              </button>
+            </div>
+            <span className="muted" style={{ fontSize: '0.78rem' }}>
+              {externalData.services?.email?.configured
+                ? 'Resend pronto para notificações transacionais.'
+                : 'Defina RESEND_API_KEY e EMAIL_FROM no backend para disparar e-mails reais.'}
+            </span>
+          </form>
+
+          <ResponsiveDataView
+            items={externalData.recentLogs || []}
+            keyExtractor={(log) => log.id}
+            emptyTitle="Nenhuma chamada externa registrada"
+            emptyDescription="Consultas de CEP, IBGE, envios de e-mail e uploads aparecerão aqui."
+            columns={[
+              {
+                key: 'provider',
+                header: 'Serviço',
+                isTitle: true,
+                cell: (log) => (
+                  <div>
+                    <strong>{log.provider}</strong>
+                    <div className="muted">{log.operation}</div>
+                  </div>
+                ),
+              },
+              {
+                key: 'status',
+                header: 'Status',
+                cell: (log) => (
+                  <span
+                    className={`badge ${
+                      log.status === 'SUCCESS' || log.status === 'CACHE_HIT'
+                        ? 'badge-green'
+                        : log.status === 'FALLBACK' || log.status === 'SKIPPED_UNCONFIGURED'
+                        ? 'badge-amber'
+                        : 'badge-red'
+                    }`}
+                  >
+                    {log.status}
+                  </span>
+                ),
+              },
+              {
+                key: 'duration',
+                header: 'Latência',
+                cell: (log) => (
+                  <span className="tabular muted">
+                    {log.cache_hit ? 'Cache (0ms)' : `${log.duration_ms ?? 0}ms`}
+                  </span>
+                ),
+              },
+              {
+                key: 'created_at',
+                header: 'Quando',
+                cell: (log) => formatDateTime(log.created_at),
+              },
+            ]}
+          />
+        </div>
+      )}
 
       <div className="card">
         <h3 style={{ fontSize: '1.35rem', marginBottom: 12 }}>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client.js';
 import { CheckIcon, MapPinIcon, RefreshIcon } from '../components/Icons.jsx';
 import { PixPaymentCard } from '../components/PixPaymentCard.jsx';
@@ -26,11 +26,28 @@ const PICKUP_STEPS = [
   { key: 'ENTREGUE', label: 'Retirado' },
 ];
 
-export function TrackOrderPage({ initialOrderCode = '', showToast }) {
+function generateTrackIdemKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `docie-pay-${crypto.randomUUID()}`;
+  }
+  return `docie-pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function TrackOrderPage({ initialOrderCode = '', checkoutReturn = '', showToast }) {
   const [code, setCode] = useState(initialOrderCode);
   const [order, setOrder] = useState(null);
+  const [paymentConfig, setPaymentConfig] = useState(null);
+  const [startingCheckout, setStartingCheckout] = useState(false);
+  const checkoutIdemRef = useRef({ orderCode: '', key: '' });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    api
+      .getPublicPaymentConfig()
+      .then((res) => setPaymentConfig(res.paymentConfig || null))
+      .catch(() => {});
+  }, []);
 
   async function lookup(targetCode) {
     const clean = (targetCode || '').trim();
@@ -54,6 +71,31 @@ export function TrackOrderPage({ initialOrderCode = '', showToast }) {
       lookup(initialOrderCode);
     }
   }, [initialOrderCode]);
+
+  async function handleStartGatewayCheckout() {
+    if (!order?.order_code || startingCheckout) return;
+    try {
+      setStartingCheckout(true);
+      if (checkoutIdemRef.current.orderCode !== order.order_code || !checkoutIdemRef.current.key) {
+        checkoutIdemRef.current = { orderCode: order.order_code, key: generateTrackIdemKey() };
+      }
+      const res = await api.createPublicPaymentSession(
+        order.order_code,
+        {},
+        { idempotencyKey: checkoutIdemRef.current.key }
+      );
+      if (res?.payment?.checkoutUrl) {
+        window.location.assign(res.payment.checkoutUrl);
+      } else {
+        showToast('Sessão de pagamento criada, mas sem URL de redirecionamento.', 'warning');
+      }
+    } catch (err) {
+      checkoutIdemRef.current = { orderCode: order.order_code, key: generateTrackIdemKey() };
+      showToast(err.message, 'error');
+    } finally {
+      setStartingCheckout(false);
+    }
+  }
 
   const statusMeta = order
     ? ORDER_STATUS_META[order.status] || { label: order.status, color: 'badge-neutral' }
@@ -97,6 +139,19 @@ export function TrackOrderPage({ initialOrderCode = '', showToast }) {
             {loading ? 'Buscando...' : 'Consultar pedido'}
           </button>
         </form>
+
+        {checkoutReturn && (
+          <StatusBanner
+            tone={checkoutReturn === 'failure' ? 'error' : 'info'}
+            className="track-status-banner"
+          >
+            {checkoutReturn === 'success'
+              ? 'Retorno do checkout registrado. A confirmação final do pagamento depende exclusivamente da validação automática pelo servidor (webhook).'
+              : checkoutReturn === 'pending'
+              ? 'Pagamento em processamento no Mercado Pago. Atualize em instantes para acompanhar a confirmação.'
+              : 'O checkout no Mercado Pago não foi concluído ou foi cancelado. Você pode tentar novamente abaixo.'}
+          </StatusBanner>
+        )}
 
         {error && (
           <StatusBanner tone="error" className="track-status-banner">
@@ -304,6 +359,45 @@ export function TrackOrderPage({ initialOrderCode = '', showToast }) {
                 showToast={showToast}
               />
             )}
+
+            {paymentConfig?.enabled &&
+              order.status === 'PENDENTE' &&
+              ['PIX', 'CARTAO'].includes(order.payment_method) &&
+              ['AGUARDANDO_PAGAMENTO', 'RECUSADO', 'EXPIRADO'].includes(order.payment_status) && (
+                <div
+                  className="card"
+                  style={{
+                    marginTop: 18,
+                    background: 'var(--surface-muted, rgba(0,0,0,0.03))',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div>
+                    <strong>Pagamento online via Mercado Pago</strong>
+                    <div className="muted" style={{ fontSize: '0.84rem', marginTop: 2 }}>
+                      {order.latestPayment?.status === 'RECUSADO'
+                        ? 'O pagamento anterior foi recusado. Você pode tentar novamente pelo Checkout Pro.'
+                        : 'Conclua seu pagamento com PIX ou Cartão no ambiente seguro do Mercado Pago.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={startingCheckout}
+                    onClick={handleStartGatewayCheckout}
+                  >
+                    {startingCheckout
+                      ? 'Abrindo Checkout Pro...'
+                      : order.latestPayment?.checkoutUrl
+                      ? 'Continuar no Mercado Pago'
+                      : 'Pagar com Mercado Pago'}
+                  </button>
+                </div>
+              )}
           </div>
         )}
       </div>

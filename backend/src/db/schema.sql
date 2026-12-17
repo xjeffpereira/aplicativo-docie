@@ -679,3 +679,224 @@ FROM orders o
 WHERE NOT EXISTS (
   SELECT 1 FROM order_status_history h WHERE h.order_id = o.id
 );
+
+-- ===== PHASE 5: PAYMENT GATEWAY (PAYMENT_PROVIDER / MERCADO PAGO) =====
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(64);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_payment_reference
+  ON orders(payment_reference)
+  WHERE payment_reference IS NOT NULL;
+
+DO $$
+DECLARE
+  chk_name TEXT;
+BEGIN
+  FOR chk_name IN
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'orders'::regclass
+      AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%payment_status%'
+  LOOP
+    EXECUTE format('ALTER TABLE orders DROP CONSTRAINT %I', chk_name);
+  END LOOP;
+
+  ALTER TABLE orders
+    ADD CONSTRAINT orders_payment_status_check
+    CHECK (payment_status IN (
+      'AGUARDANDO_PAGAMENTO',
+      'APROVADO',
+      'RECUSADO',
+      'EXPIRADO',
+      'ESTORNADO_PARCIAL',
+      'ESTORNADO',
+      'CANCELADO'
+    ));
+END $$;
+
+CREATE TABLE IF NOT EXISTS payment_provider_configs (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  provider VARCHAR(40) NOT NULL CHECK (provider IN ('MERCADO_PAGO')),
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  sandbox_mode BOOLEAN NOT NULL DEFAULT TRUE,
+  pix_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  card_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  checkout_expiration_minutes INTEGER NOT NULL DEFAULT 30 CHECK (checkout_expiration_minutes >= 5 AND checkout_expiration_minutes <= 1440),
+  fee_config_json JSONB NOT NULL DEFAULT '{"pixPct":0.99,"creditCardPct":4.98,"debitCardPct":1.99,"fixedFee":0,"settlementDaysPix":0,"settlementDaysCard":14,"notes":"Tarifas configuráveis por conta do vendedor (não fixas em código)."}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (tenant_id, provider)
+);
+
+INSERT INTO payment_provider_configs (tenant_id, provider, enabled, sandbox_mode)
+VALUES (1, 'MERCADO_PAGO', FALSE, TRUE)
+ON CONFLICT (tenant_id, provider) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS payments (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  provider VARCHAR(40) NOT NULL CHECK (provider IN ('MERCADO_PAGO')),
+  internal_reference VARCHAR(64) UNIQUE NOT NULL,
+  provider_preference_id VARCHAR(120),
+  provider_payment_id VARCHAR(120),
+  checkout_url TEXT,
+  sandbox_mode BOOLEAN NOT NULL DEFAULT TRUE,
+  status VARCHAR(30) NOT NULL DEFAULT 'AGUARDANDO_PAGAMENTO'
+    CHECK (status IN (
+      'AGUARDANDO_PAGAMENTO',
+      'APROVADO',
+      'RECUSADO',
+      'EXPIRADO',
+      'ESTORNADO_PARCIAL',
+      'ESTORNADO',
+      'CANCELADO'
+    )),
+  provider_status VARCHAR(60),
+  provider_status_detail VARCHAR(120),
+  payment_method_type VARCHAR(40),
+  payment_method_id VARCHAR(40),
+  amount NUMERIC(12, 2) NOT NULL CHECK (amount >= 0),
+  refunded_amount NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (refunded_amount >= 0),
+  fee_amount NUMERIC(12, 2),
+  net_amount NUMERIC(12, 2),
+  currency VARCHAR(10) NOT NULL DEFAULT 'BRL',
+  expires_at TIMESTAMPTZ,
+  paid_at TIMESTAMPTZ,
+  provider_updated_at TIMESTAMPTZ,
+  last_event_at TIMESTAMPTZ,
+  idempotency_key VARCHAR(120),
+  metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_payments_tenant_order
+  ON payments(tenant_id, order_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_provider_payment_id
+  ON payments(provider, provider_payment_id)
+  WHERE provider_payment_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_tenant_idempotency
+  ON payments(tenant_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS payment_attempts (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  payment_id INTEGER REFERENCES payments(id) ON DELETE CASCADE,
+  order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
+  provider VARCHAR(40) NOT NULL,
+  action VARCHAR(40) NOT NULL,
+  status VARCHAR(20) NOT NULL CHECK (status IN ('SUCCESS', 'FAILED', 'REJECTED', 'DUPLICATE')),
+  http_status INTEGER,
+  error_code VARCHAR(80),
+  error_message TEXT,
+  sanitized_meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_attempts_payment
+  ON payment_attempts(tenant_id, payment_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS payment_refunds (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  payment_id INTEGER NOT NULL REFERENCES payments(id) ON DELETE CASCADE,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  provider VARCHAR(40) NOT NULL,
+  provider_refund_id VARCHAR(120),
+  idempotency_key VARCHAR(120),
+  amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
+  reason TEXT,
+  status VARCHAR(30) NOT NULL DEFAULT 'APPROVED',
+  actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  actor_name VARCHAR(120) NOT NULL DEFAULT 'Sistema',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_refunds_tenant_idem
+  ON payment_refunds(tenant_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_refunds_provider_id
+  ON payment_refunds(provider, provider_refund_id)
+  WHERE provider_refund_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS payment_webhook_events (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  provider VARCHAR(40) NOT NULL,
+  event_key VARCHAR(180) NOT NULL,
+  external_event_id VARCHAR(120),
+  external_resource_id VARCHAR(120),
+  request_id VARCHAR(120),
+  topic VARCHAR(60),
+  action VARCHAR(80),
+  signature_valid BOOLEAN NOT NULL DEFAULT FALSE,
+  processing_status VARCHAR(30) NOT NULL DEFAULT 'RECEIVED'
+    CHECK (processing_status IN ('RECEIVED', 'PROCESSED', 'DUPLICATE', 'IGNORED_OUT_OF_ORDER', 'FAILED', 'REJECTED')),
+  sanitized_payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  error_message TEXT,
+  processed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (provider, event_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_webhook_events_resource
+  ON payment_webhook_events(provider, external_resource_id, created_at DESC);
+
+
+-- ===== PHASE 6: EXTERNAL INTEGRATIONS & NOTIFICATIONS =====
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS customer_email VARCHAR(160);
+
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS address_zip VARCHAR(12);
+
+CREATE TABLE IF NOT EXISTS integration_cache (
+  cache_key VARCHAR(180) PRIMARY KEY,
+  provider VARCHAR(40) NOT NULL,
+  payload_json JSONB NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_integration_cache_expires
+  ON integration_cache(expires_at);
+
+CREATE TABLE IF NOT EXISTS external_integration_logs (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id),
+  provider VARCHAR(40) NOT NULL,
+  operation VARCHAR(60) NOT NULL,
+  status VARCHAR(30) NOT NULL
+    CHECK (status IN (
+      'SUCCESS',
+      'CACHE_HIT',
+      'FALLBACK',
+      'FAILED',
+      'SKIPPED_UNCONFIGURED',
+      'QUOTA_BLOCKED',
+      'CIRCUIT_OPEN'
+    )),
+  http_status INTEGER,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  cache_hit BOOLEAN NOT NULL DEFAULT FALSE,
+  error_code VARCHAR(80),
+  sanitized_meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ext_int_logs_tenant_provider
+  ON external_integration_logs(tenant_id, provider, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ext_int_logs_provider_status
+  ON external_integration_logs(provider, status, created_at DESC);
+
+-- ===== PHASE 7: STOCK ITEM PACKAGE WEIGHT & NETWORK NORMALIZATION =====
+ALTER TABLE stock_items
+  ADD COLUMN IF NOT EXISTS package_weight NUMERIC(12, 3)
+    CHECK (package_weight IS NULL OR package_weight > 0);
+ALTER TABLE stock_items
+  ADD COLUMN IF NOT EXISTS package_weight_unit VARCHAR(10)
+    CHECK (package_weight_unit IS NULL OR package_weight_unit IN ('g', 'kg', 'ml', 'L', 'un'));

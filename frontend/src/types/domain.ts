@@ -26,8 +26,33 @@ export type PaymentStatus =
   | 'AGUARDANDO_PAGAMENTO'
   | 'APROVADO'
   | 'RECUSADO'
+  | 'EXPIRADO'
+  | 'ESTORNADO_PARCIAL'
   | 'ESTORNADO'
   | 'CANCELADO';
+
+export interface PaymentSummary {
+  id: number;
+  orderId?: number;
+  provider: string;
+  internalReference?: string;
+  providerPreferenceId?: string | null;
+  providerPaymentId?: string | null;
+  checkoutUrl?: string | null;
+  sandboxMode?: boolean;
+  status: PaymentStatus;
+  providerStatus?: string | null;
+  providerStatusDetail?: string | null;
+  paymentMethodType?: string | null;
+  paymentMethodId?: string | null;
+  amount?: number;
+  refundedAmount?: number;
+  feeAmount?: number | null;
+  netAmount?: number | null;
+  expiresAt?: string | null;
+  paidAt?: string | null;
+  createdAt?: string;
+}
 
 export interface OrderItemOptionSnapshot {
   optionGroupId?: number;
@@ -91,6 +116,7 @@ export interface Order {
   items?: OrderItem[];
   statusHistory?: OrderStatusHistoryEntry[];
   allowedNextStatuses?: OrderStatus[];
+  latestPayment?: PaymentSummary | null;
   pix?: {
     payload?: string;
     qr_code_data_url?: string;
@@ -99,6 +125,33 @@ export interface Order {
     merchant_name?: string;
     amount?: number;
   } | null;
+}
+
+export interface StockItem {
+  id: number;
+  name: string;
+  sku?: string | null;
+  category: string;
+  unit: string;
+  package_weight?: number | string | null;
+  package_weight_unit?: 'g' | 'kg' | 'ml' | 'L' | 'un' | string | null;
+  quantity: number | string;
+  min_quantity: number | string;
+  unit_cost: number | string;
+  reference_cost?: number | string | null;
+  network_search_query?: string | null;
+  network_source_url?: string | null;
+  network_marketplaces?: string | null;
+  auto_search_enabled?: boolean;
+  allow_negative_stock?: boolean;
+  last_network_price?: number | string | null;
+  last_network_original_price?: number | string | null;
+  is_promotion_found?: boolean;
+  promotion_discount_pct?: number | string | null;
+  last_network_source?: string | null;
+  last_network_title?: string | null;
+  last_network_link?: string | null;
+  last_checked_at?: string | null;
 }
 
 export interface StoreProfile {

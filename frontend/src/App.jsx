@@ -8,23 +8,28 @@ import { StorefrontPage } from './pages/StorefrontPage.jsx';
 import { TrackOrderPage } from './pages/TrackOrderPage.jsx';
 import { DEFAULT_STORE_PROFILE, applyStoreTheme } from './utils/storeThemes.js';
 
-function resolveModeFromLocation() {
-  const hash = window.location.hash;
-  const path = window.location.pathname;
-  if (hash === '#/operacao' || path === '/operacao' || path.startsWith('/operacao/')) {
-    return 'ops';
+function parseLocationState() {
+  const hash = window.location.hash || '';
+  const path = window.location.pathname || '';
+  const hashQuery = hash.includes('?') ? hash.split('?')[1] : '';
+  const params = new URLSearchParams(hashQuery || window.location.search || '');
+  const orderCode = (params.get('order') || '').trim().toUpperCase();
+  const checkoutReturn = (params.get('checkout_return') || '').trim().toLowerCase();
+
+  let mode = 'store';
+  if (hash.startsWith('#/operacao') || path === '/operacao' || path.startsWith('/operacao/')) {
+    mode = 'ops';
+  } else if (hash.startsWith('#/admin') || path === '/admin' || path.startsWith('/admin/')) {
+    mode = 'admin';
+  } else if (hash.startsWith('#/track') || path === '/track' || orderCode) {
+    mode = 'track';
   }
-  if (hash === '#/admin' || path === '/admin' || path.startsWith('/admin/')) {
-    return 'admin';
-  }
-  if (hash === '#/track' || path === '/track') {
-    return 'track';
-  }
-  return 'store';
+  return { mode, orderCode, checkoutReturn };
 }
 
 export default function App() {
-  const [mode, setMode] = useState(resolveModeFromLocation);
+  const [initialNav] = useState(parseLocationState);
+  const [mode, setMode] = useState(initialNav.mode);
   const [cart, setCart] = useState(() => {
     try {
       const saved = localStorage.getItem('docie_cart');
@@ -35,7 +40,8 @@ export default function App() {
   });
   const [search, setSearch] = useState('');
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
-  const [lastOrderCode, setLastOrderCode] = useState('');
+  const [lastOrderCode, setLastOrderCode] = useState(initialNav.orderCode || '');
+  const [checkoutReturnHint, setCheckoutReturnHint] = useState(initialNav.checkoutReturn || '');
   const [adminLoggedIn, setAdminLoggedIn] = useState(() => Boolean(getAdminToken()));
   const [currentUser, setCurrentUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(() => Boolean(getAdminToken()));
@@ -141,16 +147,20 @@ export default function App() {
       admin: '#/admin',
     };
     const targetHash = hashMap[mode] || '#/';
+    const keepTrackParams = mode === 'track' && window.location.hash.startsWith('#/track');
     if (window.location.pathname !== '/') {
       window.history.replaceState(null, '', `/${targetHash}`);
-    } else if (window.location.hash !== targetHash) {
+    } else if (!keepTrackParams && window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     }
   }, [mode]);
 
   useEffect(() => {
     function handleLocationSync() {
-      setMode(resolveModeFromLocation());
+      const next = parseLocationState();
+      setMode(next.mode);
+      if (next.orderCode) setLastOrderCode(next.orderCode);
+      if (next.checkoutReturn) setCheckoutReturnHint(next.checkoutReturn);
     }
     window.addEventListener('hashchange', handleLocationSync);
     window.addEventListener('popstate', handleLocationSync);
@@ -263,16 +273,24 @@ export default function App() {
               mobileCartOpen={mobileCartOpen}
               setMobileCartOpen={setMobileCartOpen}
               showToast={showToast}
-              onOrderCreated={(code) => setLastOrderCode(code)}
+              onOrderCreated={(code) => {
+                setLastOrderCode(code);
+                setCheckoutReturnHint('');
+              }}
               onOpenTrack={(code) => {
                 if (code) setLastOrderCode(code);
+                setCheckoutReturnHint('');
                 setMode('track');
               }}
               storeProfile={storeProfile}
             />
           )}
           {mode === 'track' && (
-            <TrackOrderPage initialOrderCode={lastOrderCode} showToast={showToast} />
+            <TrackOrderPage
+              initialOrderCode={lastOrderCode}
+              checkoutReturn={checkoutReturnHint}
+              showToast={showToast}
+            />
           )}
         </main>
       )}

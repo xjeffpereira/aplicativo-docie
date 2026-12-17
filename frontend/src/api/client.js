@@ -67,6 +67,16 @@ async function request(path, options = {}) {
   return data;
 }
 
+function buildPeriodQuery(params = {}) {
+  const qs = new URLSearchParams();
+  if (params?.preset) qs.set('preset', String(params.preset));
+  if (params?.from) qs.set('from', String(params.from));
+  if (params?.to) qs.set('to', String(params.to));
+  if (params?.hours) qs.set('hours', String(params.hours));
+  if (params?.type) qs.set('type', String(params.type));
+  return qs.toString();
+}
+
 export const api = {
   // Public
   getPublicStoreProfile: () => request('/store-profile'),
@@ -91,10 +101,85 @@ export const api = {
       body: payload,
       headers: options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
     }),
+  getPublicPaymentConfig: () => request('/payment-config'),
+  createPublicPaymentSession: (orderCode, payload = {}, options = {}) =>
+    request(`/orders/${encodeURIComponent(orderCode)}/payment-session`, {
+      method: 'POST',
+      body: payload,
+      headers: options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+    }),
   trackOrder: (orderCode) => request(`/orders/track/${encodeURIComponent(orderCode)}`),
+  lookupCep: (cep) => request(`/lookup/cep/${encodeURIComponent(cep)}`),
+  getLocationStates: () => request('/locations/states'),
+  getMunicipalitiesByUf: (uf) =>
+    request(`/locations/states/${encodeURIComponent(uf)}/municipalities`),
 
   // Admin
-  getDashboard: () => request('/admin/dashboard', { auth: true }),
+  getDashboard: (params = {}) => {
+    const query = buildPeriodQuery(params);
+    return request(`/admin/dashboard${query ? `?${query}` : ''}`, { auth: true });
+  },
+  getSalesReport: (params = {}) => {
+    const query = buildPeriodQuery(params);
+    return request(`/admin/reports/sales${query ? `?${query}` : ''}`, { auth: true });
+  },
+  getProductsReport: (params = {}) => {
+    const query = buildPeriodQuery(params);
+    return request(`/admin/reports/products${query ? `?${query}` : ''}`, { auth: true });
+  },
+  getStockReport: (params = {}) => {
+    const query = buildPeriodQuery(params);
+    return request(`/admin/reports/stock${query ? `?${query}` : ''}`, { auth: true });
+  },
+  exportReportCsv: async (type = 'sales', params = {}) => {
+    const query = buildPeriodQuery({ ...params, type });
+    const headers = {};
+    const token = getAdminToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+    let res;
+    try {
+      res = await fetch(`${API_BASE}/admin/reports/export?${query}`, {
+        method: 'GET',
+        headers,
+        credentials: 'include',
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        throw new Error('Tempo esgotado ao gerar arquivo CSV. Tente filtrar um período menor.');
+      }
+      throw new Error('Não foi possível baixar o arquivo CSV.');
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const err = new Error(data.error || `Erro HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('content-disposition') || '';
+    const match = /filename="([^"]+)"/i.exec(disposition);
+    const filename = match?.[1] || `relatorio-${type}.csv`;
+    const objectUrl = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1000);
+    return { filename };
+  },
+  getObservability: (params = {}) => {
+    const query = buildPeriodQuery(params);
+    return request(`/admin/observability${query ? `?${query}` : ''}`, { auth: true });
+  },
   getOrders: (params) => {
     if (typeof params === 'string') {
       return request(`/admin/orders${params ? `?status=${encodeURIComponent(params)}` : ''}`, { auth: true });
@@ -211,11 +296,40 @@ export const api = {
   previewPix: (payload) =>
     request('/admin/settings/pix/preview', { method: 'POST', auth: true, body: payload }),
 
+  getPaymentSettings: () => request('/admin/settings/payments', { auth: true }),
+  updatePaymentSettings: (payload) =>
+    request('/admin/settings/payments', { method: 'PUT', auth: true, body: payload }),
+  getOrderPayments: (orderId) => request(`/admin/orders/${orderId}/payments`, { auth: true }),
+  createAdminPaymentSession: (orderId, payload = {}) =>
+    request(`/admin/orders/${orderId}/payment-session`, { method: 'POST', auth: true, body: payload }),
+  syncPaymentStatus: (paymentId, payload = {}) =>
+    request(`/admin/payments/${paymentId}/sync`, { method: 'POST', auth: true, body: payload }),
+  cancelGatewayPayment: (paymentId, reason) =>
+    request(`/admin/payments/${paymentId}/cancel`, {
+      method: 'POST',
+      auth: true,
+      body: reason ? { reason } : {},
+    }),
+  refundGatewayPayment: (paymentId, payload = {}, options = {}) =>
+    request(`/admin/payments/${paymentId}/refund`, {
+      method: 'POST',
+      auth: true,
+      body: payload,
+      headers: options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+    }),
+
   getAdminStoreProfile: () => request('/admin/settings/profile', { auth: true }),
   updateAdminStoreProfile: (payload) =>
     request('/admin/settings/profile', { method: 'PUT', auth: true, body: payload }),
 
   getIntegrations: () => request('/admin/integrations', { auth: true }),
+  getExternalIntegrations: () => request('/admin/integrations/external', { auth: true }),
+  sendTestTransactionalEmail: (to) =>
+    request('/admin/integrations/external/test-email', {
+      method: 'POST',
+      auth: true,
+      body: to ? { to } : {},
+    }),
   updateIntegration: (provider, payload) =>
     request(`/admin/integrations/${encodeURIComponent(provider)}`, {
       method: 'PUT',

@@ -30,6 +30,8 @@ export const PAYMENT_STATUS_META = {
   AGUARDANDO_PAGAMENTO: { label: 'Pagamento pendente', color: 'badge-amber', tone: 'warning' },
   APROVADO: { label: 'Pagamento aprovado', color: 'badge-green', tone: 'success' },
   RECUSADO: { label: 'Pagamento recusado', color: 'badge-red', tone: 'danger' },
+  EXPIRADO: { label: 'Pagamento expirado', color: 'badge-red', tone: 'danger' },
+  ESTORNADO_PARCIAL: { label: 'Estorno parcial', color: 'badge-amber', tone: 'warning' },
   ESTORNADO: { label: 'Pagamento estornado', color: 'badge-neutral', tone: 'neutral' },
   CANCELADO: { label: 'Pagamento cancelado', color: 'badge-red', tone: 'danger' },
 };

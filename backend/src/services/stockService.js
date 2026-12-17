@@ -1,9 +1,10 @@
 import { withTransaction } from '../db/pool.js';
 import { addQuantity, roundMoney, roundQuantity } from '../utils/decimal.js';
-import { normalizeMarketplaces } from './priceSearchService.js';
+import { normalizeMarketplaces, validateNetworkSourceUrl } from './priceSearchService.js';
 import { generateSuggestionsForStockChange } from './pricingSuggestionService.js';
 
 export const ALLOWED_STOCK_UNITS = ['un', 'kg', 'g', 'L', 'ml', 'cx', 'pct', 'dz'];
+export const ALLOWED_WEIGHT_UNITS = ['g', 'kg', 'ml', 'L', 'un'];
 export const MANUAL_MOVEMENT_TYPES = ['IN', 'OUT', 'LOSS', 'ADJUSTMENT'];
 export const MANUAL_MOVEMENT_ORIGINS = ['MANUAL', 'PURCHASE', 'LOSS', 'INVENTORY_AUDIT'];
 export const MOVEMENT_ORIGINS = [
@@ -14,6 +15,43 @@ export const MOVEMENT_ORIGINS = [
 ];
 
 const UNIT_CANONICAL_MAP = new Map(ALLOWED_STOCK_UNITS.map((u) => [u.toLowerCase(), u]));
+const WEIGHT_UNIT_CANONICAL_MAP = new Map(ALLOWED_WEIGHT_UNITS.map((u) => [u.toLowerCase(), u]));
+
+export function normalizeWeightUnit(rawUnit, fallbackUnit = 'g') {
+  const defaultUnit = WEIGHT_UNIT_CANONICAL_MAP.get(String(fallbackUnit || '').trim().toLowerCase()) || 'g';
+  const clean = String(rawUnit || defaultUnit).trim();
+  const matched = WEIGHT_UNIT_CANONICAL_MAP.get(clean.toLowerCase());
+  if (!matched) {
+    const err = new Error(
+      `Unidade de peso/medida inválida ("${clean}"). Permitidas: ${ALLOWED_WEIGHT_UNITS.join(', ')}.`
+    );
+    err.status = 400;
+    err.code = 'VALIDATION_ERROR';
+    throw err;
+  }
+  return matched;
+}
+
+export function parsePackageWeight(rawWeight, rawUnit, fallbackUnit = 'g') {
+  if (rawWeight === undefined || rawWeight === null || String(rawWeight).trim() === '') {
+    return { packageWeight: null, packageWeightUnit: null };
+  }
+  const num = parseFiniteNumber(rawWeight, 'Peso / medida do item');
+  const rounded = roundQuantity(num, 3);
+  if (rounded <= 0) {
+    const err = new Error('Peso / medida do item deve ser maior que zero.');
+    err.status = 400;
+    err.code = 'VALIDATION_ERROR';
+    throw err;
+  }
+  const safeFallback = ['g', 'kg', 'ml', 'l'].includes(String(fallbackUnit || '').trim().toLowerCase())
+    ? fallbackUnit
+    : 'g';
+  return {
+    packageWeight: rounded,
+    packageWeightUnit: normalizeWeightUnit(rawUnit, safeFallback),
+  };
+}
 
 export function normalizeStockUnit(rawUnit) {
   const clean = String(rawUnit || 'un').trim();
@@ -82,6 +120,9 @@ export async function createStockItem(db, payload = {}, actor = {}, tenantId = 1
     allowNegativeStock = false,
   } = payload;
 
+  const rawPackageWeight = payload.packageWeight ?? payload.package_weight;
+  const rawPackageWeightUnit = payload.packageWeightUnit ?? payload.package_weight_unit;
+
   if (!name || !String(name).trim()) {
     const err = new Error('Nome do produto de estoque é obrigatório.');
     err.status = 400;
@@ -90,6 +131,8 @@ export async function createStockItem(db, payload = {}, actor = {}, tenantId = 1
   }
 
   const cleanUnit = normalizeStockUnit(unit);
+  const { packageWeight: cleanPackageWeight, packageWeightUnit: cleanPackageWeightUnit } =
+    parsePackageWeight(rawPackageWeight, rawPackageWeightUnit, cleanUnit);
   const cleanQty = roundQuantity(parseFiniteNumber(quantity, 'Quantidade inicial'), 3);
   const cleanMinQty = roundQuantity(parseFiniteNumber(minQuantity, 'Estoque mínimo'), 3);
   const cleanUnitCostNum = parseFiniteNumber(unitCost, 'Custo unitário');
@@ -119,14 +162,16 @@ export async function createStockItem(db, payload = {}, actor = {}, tenantId = 1
       ? roundMoney(Math.max(0, parseFiniteNumber(referenceCost, 'Custo de referência')))
       : cleanUnitCost;
   const marketplacesCsv = normalizeMarketplaces(networkMarketplaces).join(',');
+  const cleanSourceUrl = validateNetworkSourceUrl(networkSourceUrl);
   const cleanActor = buildActor(actor);
 
   return withTransaction(db, async (client) => {
     const { rows } = await client.query(
       `INSERT INTO stock_items (
         name, sku, category, unit, quantity, min_quantity, unit_cost,
-        reference_cost, network_search_query, network_source_url, network_marketplaces, auto_search_enabled, tenant_id, allow_negative_stock
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+        reference_cost, network_search_query, network_source_url, network_marketplaces, auto_search_enabled, tenant_id, allow_negative_stock,
+        package_weight, package_weight_unit
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
       RETURNING *`,
       [
         String(name).trim(),
@@ -138,11 +183,13 @@ export async function createStockItem(db, payload = {}, actor = {}, tenantId = 1
         cleanUnitCost,
         cleanRefCost,
         networkSearchQuery?.trim() || String(name).trim(),
-        networkSourceUrl?.trim() || null,
+        cleanSourceUrl,
         marketplacesCsv,
         Boolean(autoSearchEnabled),
         tenantId,
         Boolean(allowNegativeStock),
+        cleanPackageWeight,
+        cleanPackageWeightUnit,
       ]
     );
 
@@ -219,6 +266,21 @@ export async function updateStockItem(db, id, payload = {}, actor = {}, tenantId
     }
 
     const cleanUnit = normalizeStockUnit(unit);
+    const rawPackageWeight =
+      'packageWeight' in payload
+        ? payload.packageWeight
+        : 'package_weight' in payload
+        ? payload.package_weight
+        : existing.package_weight;
+    const rawPackageWeightUnit =
+      'packageWeightUnit' in payload
+        ? payload.packageWeightUnit
+        : 'package_weight_unit' in payload
+        ? payload.package_weight_unit
+        : existing.package_weight_unit;
+    const { packageWeight: cleanPackageWeight, packageWeightUnit: cleanPackageWeightUnit } =
+      parsePackageWeight(rawPackageWeight, rawPackageWeightUnit, cleanUnit);
+
     const prevQty = roundQuantity(existing.quantity, 3);
     const nextQty = roundQuantity(parseFiniteNumber(quantity, 'Quantidade'), 3);
     const cleanMinQty = roundQuantity(parseFiniteNumber(minQuantity, 'Estoque mínimo'), 3);
@@ -246,6 +308,7 @@ export async function updateStockItem(db, id, payload = {}, actor = {}, tenantId
         ? roundMoney(Math.max(0, parseFiniteNumber(referenceCost, 'Custo de referência')))
         : null;
     const marketplacesCsv = normalizeMarketplaces(networkMarketplaces).join(',');
+    const cleanSourceUrl = validateNetworkSourceUrl(networkSourceUrl);
 
     const { rows: updated } = await client.query(
       `UPDATE stock_items
@@ -262,8 +325,10 @@ export async function updateStockItem(db, id, payload = {}, actor = {}, tenantId
            network_marketplaces = $11,
            auto_search_enabled = $12,
            allow_negative_stock = $13,
+           package_weight = $14,
+           package_weight_unit = $15,
            updated_at = NOW()
-       WHERE id = $14 AND tenant_id = $15
+       WHERE id = $16 AND tenant_id = $17
        RETURNING *`,
       [
         String(name).trim(),
@@ -275,10 +340,12 @@ export async function updateStockItem(db, id, payload = {}, actor = {}, tenantId
         nextUnitCost,
         cleanRefCost,
         networkSearchQuery?.trim() || null,
-        networkSourceUrl?.trim() || null,
+        cleanSourceUrl,
         marketplacesCsv,
         Boolean(autoSearchEnabled),
         Boolean(allowNegativeStock),
+        cleanPackageWeight,
+        cleanPackageWeightUnit,
         id,
         tenantId,
       ]

@@ -5,6 +5,7 @@ import { ExternalLinkIcon, PlusIcon, SearchIcon } from '../Icons.jsx';
 import { Button, ConfirmDialog, FormField, ResponsiveDataView, StatusBanner } from '../ui';
 
 const STOCK_UNITS = ['un', 'kg', 'g', 'L', 'ml', 'cx', 'pct', 'dz'];
+const WEIGHT_UNITS = ['g', 'kg', 'ml', 'L', 'un'];
 
 const MOVEMENT_TYPE_META = {
   IN: { label: 'Entrada', badgeClass: 'badge-green' },
@@ -28,6 +29,8 @@ const EMPTY_FORM = {
   sku: '',
   category: 'Ingredientes',
   unit: 'kg',
+  packageWeight: '',
+  packageWeightUnit: 'kg',
   quantity: 0,
   minQuantity: 1,
   unitCost: 0,
@@ -38,6 +41,55 @@ const EMPTY_FORM = {
   autoSearchEnabled: true,
   allowNegativeStock: false,
 };
+
+function formatMeasureSummary({ unit, quantity, unitCost, packageWeight, packageWeightUnit }) {
+  const weightNum = Number(String(packageWeight ?? '').replace(',', '.'));
+  if (!Number.isFinite(weightNum) || weightNum <= 0) return null;
+  const wUnit = packageWeightUnit || (WEIGHT_UNITS.includes(unit) ? unit : 'g');
+  const qtyNum = Number(String(quantity ?? 0).replace(',', '.'));
+  const costNum = Number(String(unitCost ?? 0).replace(',', '.'));
+
+  const perItemText = `${weightNum} ${wUnit}`;
+  let totalText = null;
+  let normalizedCostText = null;
+
+  const isMass = wUnit === 'g' || wUnit === 'kg';
+  const isVol = wUnit === 'ml' || wUnit === 'L';
+  const baseQtyPerItem = wUnit === 'kg' || wUnit === 'L' ? weightNum * 1000 : weightNum;
+  const controlLower = String(unit || '').trim().toLowerCase();
+  const isContinuousControl = ['kg', 'g', 'l', 'ml'].includes(controlLower);
+
+  if (isContinuousControl) {
+    const controlIsMass = controlLower === 'kg' || controlLower === 'g';
+    const controlIsVol = controlLower === 'l' || controlLower === 'ml';
+    const sameCategory = (controlIsMass && isMass) || (controlIsVol && isVol);
+    if (sameCategory && Number.isFinite(qtyNum) && qtyNum > 0 && baseQtyPerItem > 0) {
+      const stockBase = controlLower === 'kg' || controlLower === 'l' ? qtyNum * 1000 : qtyNum;
+      const packs = stockBase / baseQtyPerItem;
+      totalText = `≈ ${packs.toFixed(1).replace(/\.0$/, '')} emb. de ${perItemText}`;
+    }
+    return { perItemText, totalText, normalizedCostText: null, isContinuousControl: true };
+  }
+
+  if (Number.isFinite(qtyNum) && qtyNum > 0) {
+    if (isMass) {
+      const totalG = qtyNum * baseQtyPerItem;
+      totalText = totalG >= 1000 ? `${(totalG / 1000).toFixed(2).replace(/\.00$/, '')} kg` : `${totalG.toFixed(0)} g`;
+    } else if (isVol) {
+      const totalMl = qtyNum * baseQtyPerItem;
+      totalText = totalMl >= 1000 ? `${(totalMl / 1000).toFixed(2).replace(/\.00$/, '')} L` : `${totalMl.toFixed(0)} ml`;
+    } else {
+      totalText = `${(qtyNum * weightNum).toFixed(2).replace(/\.00$/, '')} ${wUnit}`;
+    }
+  }
+
+  if (Number.isFinite(costNum) && costNum > 0 && (isMass || isVol) && baseQtyPerItem > 0) {
+    const costPer1000 = (costNum / baseQtyPerItem) * 1000;
+    normalizedCostText = `${formatBRL(costPer1000)} / ${isMass ? 'kg' : 'L'}`;
+  }
+
+  return { perItemText, totalText, normalizedCostText, isContinuousControl: false };
+}
 
 function parseItemMarketplaces(raw) {
   if (Array.isArray(raw) && raw.length > 0) return raw;
@@ -108,6 +160,13 @@ export function StockTab({ stockItems, onReload, showToast }) {
       sku: item.sku || '',
       category: item.category,
       unit: item.unit,
+      packageWeight:
+        item.package_weight !== null && item.package_weight !== undefined
+          ? String(item.package_weight)
+          : '',
+      packageWeightUnit:
+        item.package_weight_unit ||
+        (WEIGHT_UNITS.includes(item.unit) ? item.unit : 'g'),
       quantity: item.quantity,
       minQuantity: item.min_quantity,
       unitCost: item.unit_cost,
@@ -151,9 +210,9 @@ export function StockTab({ stockItems, onReload, showToast }) {
           bestQuote: res.quote
             ? {
                 provider: res.quote.provider,
-                foundPrice: res.quote.found_price,
+                foundPrice: Number(res.quote.found_price),
                 isPromotion: res.quote.is_promotion,
-                discountPct: res.quote.discount_pct,
+                discountPct: Number(res.quote.discount_pct || 0),
               }
             : null,
         });
@@ -193,10 +252,22 @@ export function StockTab({ stockItems, onReload, showToast }) {
   }
 
   function prefillNewStockFromQuote(quoteResult, promptText) {
+    let detectedWeight = '';
+    let detectedUnit = 'g';
+    const labelMatch = /^(\d+(?:[.,]\d+)?)\s*(kg|g|ml|L|un)$/i.exec(
+      String(quoteResult.detectedMeasureLabel || '').trim()
+    );
+    if (labelMatch) {
+      detectedWeight = labelMatch[1].replace(',', '.');
+      detectedUnit = labelMatch[2].toLowerCase() === 'l' ? 'L' : labelMatch[2];
+    }
     setEditingId(null);
     setForm({
       ...EMPTY_FORM,
       name: quoteResult.foundTitle?.slice(0, 80) || promptText,
+      unit: detectedWeight && WEIGHT_UNITS.includes(detectedUnit) ? detectedUnit : 'un',
+      packageWeight: detectedWeight,
+      packageWeightUnit: detectedUnit,
       unitCost: quoteResult.foundPrice,
       referenceCost: quoteResult.originalPrice || quoteResult.foundPrice,
       networkSearchQuery: promptText,
@@ -210,8 +281,13 @@ export function StockTab({ stockItems, onReload, showToast }) {
     e.preventDefault();
     try {
       setSaving(true);
+      const payload = {
+        ...form,
+        packageWeight: form.packageWeight === '' ? null : form.packageWeight,
+        packageWeightUnit: form.packageWeight === '' ? null : form.packageWeightUnit,
+      };
       if (editingId) {
-        const res = await api.updateStockItem(editingId, form);
+        const res = await api.updateStockItem(editingId, payload);
         const sugCount = res.suggestions?.length || 0;
         showToast(
           sugCount > 0
@@ -220,7 +296,7 @@ export function StockTab({ stockItems, onReload, showToast }) {
           'success'
         );
       } else {
-        await api.createStockItem(form);
+        await api.createStockItem(payload);
         showToast('Produto cadastrado no estoque.', 'success');
       }
       resetForm();
@@ -503,6 +579,24 @@ export function StockTab({ stockItems, onReload, showToast }) {
                           <div className="kpi-value" style={{ fontSize: '1.55rem' }}>
                             {formatBRL(r.foundPrice)}
                           </div>
+                          {r.priceNormalized && (
+                            <div className="muted" style={{ fontSize: '0.8rem', marginTop: 2 }}>
+                              Anúncio {r.detectedMeasureLabel ? `(${r.detectedMeasureLabel})` : ''}:{' '}
+                              {formatBRL(r.listingPrice)} → convertido p/ {r.targetMeasureLabel || 'item'}
+                            </div>
+                          )}
+                          {!r.priceNormalized && r.detectedMeasureLabel && (
+                            <div className="muted" style={{ fontSize: '0.8rem', marginTop: 2 }}>
+                              Embalagem detectada: {r.detectedMeasureLabel}
+                            </div>
+                          )}
+                          {r.measureMismatch && (
+                            <div style={{ marginTop: 4 }}>
+                              <span className="badge badge-amber">
+                                Medida diferente ({r.detectedMeasureLabel})
+                              </span>
+                            </div>
+                          )}
                           {r.originalPrice && (
                             <div className="muted" style={{ textDecoration: 'line-through' }}>
                               De {formatBRL(r.originalPrice)} (-{r.discountPct}%)
@@ -511,6 +605,34 @@ export function StockTab({ stockItems, onReload, showToast }) {
                           <div className="muted" style={{ marginTop: 4 }}>
                             {r.foundTitle}
                           </div>
+                          {Array.isArray(r.candidates) && r.candidates.length > 1 && (
+                            <div
+                              className="muted"
+                              style={{
+                                marginTop: 8,
+                                paddingTop: 6,
+                                borderTop: '1px dashed var(--border)',
+                                fontSize: '0.76rem',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 4,
+                              }}
+                            >
+                              <span>Outras ofertas ranqueadas:</span>
+                              {r.candidates.slice(1, 3).map((alt, idx) => (
+                                <a
+                                  key={`${r.marketplace}-alt-${idx}`}
+                                  href={alt.sourceUrl || r.searchPageUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: 'inherit', textDecoration: 'underline' }}
+                                >
+                                  {formatBRL(alt.effectivePrice)} — {alt.title.slice(0, 48)}
+                                  {alt.title.length > 48 ? '...' : ''}
+                                </a>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="muted" style={{ marginTop: 8 }}>
@@ -598,7 +720,17 @@ export function StockTab({ stockItems, onReload, showToast }) {
               <select
                 className="input"
                 value={form.unit}
-                onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                onChange={(e) => {
+                  const nextUnit = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    unit: nextUnit,
+                    packageWeightUnit:
+                      !prev.packageWeight && WEIGHT_UNITS.includes(nextUnit)
+                        ? nextUnit
+                        : prev.packageWeightUnit,
+                  }));
+                }}
               >
                 {STOCK_UNITS.map((u) => (
                   <option key={u} value={u}>
@@ -606,6 +738,47 @@ export function StockTab({ stockItems, onReload, showToast }) {
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="field">
+              <label>Peso / medida por unidade (opcional)</label>
+              <div className="flex-gap">
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0.001"
+                  className="input"
+                  aria-label="Peso ou volume do item"
+                  placeholder="Ex: 395 ou 1"
+                  value={form.packageWeight}
+                  onChange={(e) => setForm({ ...form, packageWeight: e.target.value })}
+                />
+                <select
+                  className="input"
+                  aria-label="Unidade do peso do item"
+                  style={{ maxWidth: 96 }}
+                  value={form.packageWeightUnit}
+                  onChange={(e) => setForm({ ...form, packageWeightUnit: e.target.value })}
+                >
+                  {WEIGHT_UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {(() => {
+                const summary = formatMeasureSummary(form);
+                if (!summary) return null;
+                return (
+                  <span className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>
+                    Embalagem: {summary.perItemText}
+                    {summary.totalText
+                      ? ` • ${summary.isContinuousControl ? 'Equivalência' : 'Total em estoque'}: ${summary.totalText}`
+                      : ''}
+                    {summary.normalizedCostText ? ` • ${summary.normalizedCostText}` : ''}
+                  </span>
+                );
+              })()}
             </div>
             <div className="field">
               <label>Quantidade atual</label>
@@ -813,16 +986,34 @@ export function StockTab({ stockItems, onReload, showToast }) {
             },
             {
               key: 'quantity',
-              header: 'Quantidade e mínimo',
+              header: 'Quantidade e peso',
               cell: (item) => {
                 const isLow = Number(item.quantity) <= Number(item.min_quantity);
+                const weightSummary = formatMeasureSummary({
+                  unit: item.unit,
+                  quantity: item.quantity,
+                  unitCost: item.unit_cost,
+                  packageWeight: item.package_weight,
+                  packageWeightUnit: item.package_weight_unit,
+                });
                 return (
                   <div>
                     <div>
                       <strong className="tabular">
                         {Number(item.quantity).toFixed(2).replace(/\.00$/, '')} {item.unit}
                       </strong>
+                      {weightSummary && (
+                        <span className="muted" style={{ marginLeft: 6, fontSize: '0.82rem' }}>
+                          ({weightSummary.perItemText}/{item.unit})
+                        </span>
+                      )}
                     </div>
+                    {weightSummary?.totalText && (
+                      <div className="muted" style={{ fontSize: '0.8rem' }}>
+                        {weightSummary.isContinuousControl ? 'Equivalência' : 'Peso total'}:{' '}
+                        <strong>{weightSummary.totalText}</strong>
+                      </div>
+                    )}
                     <div className="muted">
                       Mínimo: {item.min_quantity} {item.unit}
                     </div>
@@ -857,14 +1048,28 @@ export function StockTab({ stockItems, onReload, showToast }) {
             {
               key: 'cost',
               header: 'Custo atual',
-              cell: (item) => (
-                <div>
-                  <strong className="tabular">{formatBRL(item.unit_cost)}</strong> / {item.unit}
-                  {item.reference_cost && (
-                    <div className="muted">Referência: {formatBRL(item.reference_cost)}</div>
-                  )}
-                </div>
-              ),
+              cell: (item) => {
+                const weightSummary = formatMeasureSummary({
+                  unit: item.unit,
+                  quantity: item.quantity,
+                  unitCost: item.unit_cost,
+                  packageWeight: item.package_weight,
+                  packageWeightUnit: item.package_weight_unit,
+                });
+                return (
+                  <div>
+                    <strong className="tabular">{formatBRL(item.unit_cost)}</strong> / {item.unit}
+                    {weightSummary?.normalizedCostText && (
+                      <div className="muted" style={{ fontSize: '0.8rem' }}>
+                        Equivalente: {weightSummary.normalizedCostText}
+                      </div>
+                    )}
+                    {item.reference_cost && (
+                      <div className="muted">Referência: {formatBRL(item.reference_cost)}</div>
+                    )}
+                  </div>
+                );
+              },
             },
             {
               key: 'network',
